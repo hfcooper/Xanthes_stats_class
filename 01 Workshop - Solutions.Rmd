@@ -1,0 +1,89 @@
+---
+title: "Workshop - Intro to R"
+author: "Xanthe Walker"
+date: "2025-08-12"
+output:
+  html_document: default
+  word_document: default
+  pdf_document: default
+---
+
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r, inlcude=FALSE, message=FALSE}
+library(dplyr)
+library(tidyr)
+```
+
+1. Read the data from the file into a data frame and load any relevant libraries (e.g. ‘tidyr’)
+
+```{r}
+pen=read.csv(file="../../Data files/palmer_penguins.csv")
+
+```
+
+2.	How many observations does this data frame have?
+```{r}
+nrow(pen)
+```
+
+3.	How many columns does this data frame have?
+```{r}
+ncol(pen)
+```
+4.	What are the variables in penguins?
+```{r}
+colnames(pen)
+```
+
+5.	Use $ to extract the body_mass_g column and report the weight of the penguin in the 11th row.
+```{r}
+pen$body_mass_g[11]
+
+```
+
+6.	What is the average bill length of all penguins?
+```{r}
+mean(pen$bill_length_mm, na.rm=TRUE)
+```
+
+7.	What is the maximum bill depth of all penguins?
+```{r}
+max(pen$bill_length_mm, na.rm=TRUE)
+```
+8.	How many different islands were penguins observed on? 
+```{r}
+
+length(unique(pen$island))
+
+# or use this to see the island names
+levels(as.factor(pen$island))
+
+```
+
+9.	Calculate the standard error of the mean bill length. Remember, the standard error of the mean is calculated as the standard deviation of the data divided by the square root of sample size. To get sample size use length(z).
+```{r}
+
+pen%>%
+  drop_na(bill_length_mm)%>% 
+  summarise(se=sd(bill_length_mm)/sqrt(n()))
+
+```
+
+10.	Create a new variable that is the ratio of flipper to bill length and call the new variable flip_bill_ratio
+```{r}
+pen=mutate(pen, flip_bill_ratio=flipper_length_mm/bill_length_mm)
+
+```
+
+11.	Make a new data frame that has the average body mass of each species of penguin on each island using group_by and summarize in dplyr. 
+```{r}
+pen1=pen%>%
+  group_by(island, species)%>%
+  drop_na(body_mass_g)%>% 
+  summarise(body.mass.g_ave=mean(body_mass_g))
+```

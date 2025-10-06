@@ -1,0 +1,411 @@
+---
+title: "Workshop 4 - GLS Solutions"
+output:
+  html_document: default
+  word_document: default
+date: "2025-08-03"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(nlme)
+library(dplyr)
+library(ggplot2)
+library(performance)
+library(ggeffects)
+library(sjPlot)
+```
+
+## Exercises
+
+
+### Exercise #1: Trunk flare
+This exercise will consider data collected to predict damage to sidewalks from boulevard trees planted between the curb and sidewalk (North, Johnson, & Burk, 2015). The degree of damage largely depends on how much the trunk of the tree spreads out (measured by “trunk flare” Figure below right), which can be predicted from measures of the diameter at breast height (Figure below left).
+
+We will explore linear models relating trunk flare circumference to diameter at breast height. There are several potential uses of this type of model, including:
+*	determining planting space needed for trees based on their potential size
+*	identifying areas where there might be current or future damage to infrastructure due to tree roots
+*	estimating stump size for cost estimates associated with stump removal.
+
+#### Read and examine the data
+##### 1.	Read the data from the ‘trunkfl’ file.
+##### 2.	View the first few lines of data to make sure it was read correctly and view the structure of the data. 
+
+ 
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+trunkfl=read.csv(file="../../Data files/trunkfl.csv")
+str(trunkfl)
+#change species to a factor
+trunkfl$Species=as.factor(trunkfl$Species)
+```
+
+##### 3.	Subset the data to include only Acer saccharinum (Species = 4; sugar maple).
+##### 4.  Make a scatter plot of the data with a fitted line
+##### 5.	Fit a linear model relating trunk flare to diameter at breast height using lm. Evaluate the assumptions of the model using residual plots.
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+acer=subset(trunkfl, Species==4)
+
+ggplot(acer, aes(DBH, TF)) + geom_point() +
+  geom_smooth(method = "lm" ) + xlab("Diameter at Breast Height (in)") +
+  ylab("Trunk Flare Diameter (ft)")
+
+acer.lm=lm(data=acer, TF~DBH)
+check_model(acer.lm, check = c("linearity", "homogeneity", "qq", "normality"))
+
+```
+
+The residuals show a clear fan-shaped pattern as we move from left to right in the residual versus fitted value plot (upper left) and the square-root of the absolute value of the residuals show a clear increasing pattern as we move from left to right. These plots clearly suggest that the variance is an increasing function of (DBH) 
+
+
+##### 5.	Fit a model where the variance is assumed to increase with dbh using the varPower function.  
+##### 6.	Create a plot of standardized residuals. Use plot(modelname). Comment on whether you think the GLS model is appropriate. Laso explore the Normality assumption using a qqplot and a historgram of residuals.  
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+vP<- varPower(form=~DBH)
+acer.gls=gls(data=acer, TF~DBH, weights=vP)
+plot(acer.gls)
+
+
+acer = acer%>% 
+  mutate(pearson.resid = resid(acer.gls, type="normalized"))
+p1<-ggplot(acer, aes(sample = pearson.resid)) + stat_qq() + stat_qq_line() 
+p2 <- ggplot(acer, aes(x = pearson.resid)) + geom_histogram(aes(y =..density..),
+                   breaks = seq(-3, 3, by = 0.5), 
+                   colour = "black", 
+                   fill = "white") +
+      stat_function(fun = dnorm, 
+                    args = list(mean = mean(acer$pearson.resid), 
+                                sd = sd(acer$pearson.resid)))
+p1+p2
+
+```
+
+Looks like standardized residuals have constant variance (the scatter about 0 is remains relatively constant as we move from left to right). We could also explore the Normality assumption using a qqplot and a histogram of residuals. The residuals have a slight right-skew, but most of the points fall close to the qq-line. I would conclude that the errors may deviate slightly from a Normal distribution, but I wouldn’t be overly concerned.  
+
+
+##### 6. Use AIC to compare the fit of the standard linear model and the fit of the GLS model (use AIC(model1, model2), where model1 and model2 are the names you assign to the two fitted models). Which model appears to give the better fit (note: lower AIC is “better”)?  
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+acer.lm<- gls(TF ~ DBH, data = acer)  
+AIC(acer.lm, acer.gls)
+```
+AIC is considerably smaller for the GLS model that assumes the variance depends on DBH, so we conclude it is a better model.  
+
+
+##### 9. Inspect the estimated regression coefficients and their standard errors. Do they change much when you account for non-constant variance?
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+library(sjPlot)
+tab_model(acer.lm, acer.gls, show.se=TRUE, show.ci=FALSE, auto.label = F)
+
+```
+
+
+We see that the intercept and its SE changes a bit, but the slope parameter appears to be relatively robust to how the data were modeled.  
+
+
+
+##### 10.	Now use the full dataset (all tree species). Fit a gls using the interaction between Species and DBH to assess if the relationship between trunk flare and DBH is species-dependent. First, find the optimal random structure (aka variance structure) and then find the optimal fixed structure. Check model assumptions and plot the final model results. 
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+mod1=gls(data=trunkfl, TF~DBH*Species)
+plot(mod1)
+plot(mod1, resid(., type = "p") ~ fitted(.), abline = 0)
+plot(mod1, DBH ~ resid(.))
+
+#remove outlier
+trunkfl_1=subset(trunkfl, DBH<100)
+
+mod2=gls(data=trunkfl_1, TF~DBH*Species)
+
+###check assumptions 
+plot(mod2)
+
+E2 <- resid(mod2, type = "normalized")
+coplot(E2 ~ DBH | Species, data = trunkfl_1,
+       ylab = "Normalised residuals")
+
+boxplot(E2~trunkfl_1$Species)
+plot(E2~trunkfl_1$DBH)
+
+#### test different variance structure 
+M.gls <- gls(TF ~ DBH * Species,
+              data=trunkfl_1)
+
+vf1 <- varIdent(form =~ Species)
+M.gls1 <- gls(TF ~ DBH * Species,
+              weights = vf1,data=trunkfl_1)
+
+vf2 <- varFixed(~ DBH)
+M.gls2 <- gls(TF ~ DBH * Species,
+              weights = vf2, data=trunkfl_1)
+
+vf3 <- varPower(form =~ DBH)
+M.gls3 <- gls(TF ~ DBH * Species,
+              weights = vf3, data=trunkfl_1)
+
+
+vf4 <- varPower(form=~ DBH | Species)
+M.gls4<-gls(TF ~ DBH * Species, data = trunkfl_1,
+              weights = vf4)
+
+
+vf5 <- varExp(form =~ DBH)
+M.gls5 <- gls(TF ~DBH * Species,
+              weights = vf5, data = trunkfl_1)
+
+
+vf6<-varConstPower(form =~ DBH)
+M.gls6<-gls(TF ~ DBH * Species,
+            weights = vf6, data = trunkfl_1)
+
+
+vf7 <- varConstPower(form =~ DBH | Species)
+M.gls7<-gls(TF ~ DBH * Species,
+              weights = vf7, data = trunkfl_1)
+
+vf8 <- varComb(varIdent(form= ~ 1 | Species) ,
+                 varExp(form =~ DBH) )
+M.gls8<-gls(TF ~ DBH * Species,
+              weights = vf8, data = trunkfl_1)
+
+anova(M.gls,M.gls1,M.gls2,M.gls3,M.gls4,
+        M.gls5,M.gls6,M.gls7,M.gls8)
+```
+
+
+Final model: check assumptions and plot
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+vf4 <- varPower(form=~ DBH | Species)
+M.gls4<-gls(TF ~ DBH * Species, data = trunkfl_1,
+              weights = vf4)
+
+plot(M.gls4)
+
+
+M<-gls(TF ~ DBH + Species, data = trunkfl_1,
+              weights = vf4)
+
+anova(M.gls4, M)
+
+#### model without the interaction is better
+M<-gls(TF ~ DBH + Species, data = trunkfl_1,
+              weights = vf4)
+
+M1<-gls(TF ~ DBH, data = trunkfl_1,
+              weights = vf4)
+
+M2<-gls(TF ~ Species, data = trunkfl_1,
+              weights = vf4)
+
+anova(M, M1, M2)
+AIC(M, M1, M2)
+
+
+#M1 is the best
+
+library(effects)
+conf.int <- effect("DBH", M1, levels=50)
+conf.int=as.data.frame(conf.int)
+
+g=ggplot()+geom_point(data=trunkfl_1, aes(y=TF, x=DBH, color=Species)) 
+g=g+geom_line(data=conf.int, aes(y=fit, x=DBH))
+g=g+ geom_ribbon(data=conf.int, aes(ymax=upper, ymin=lower, x=DBH), color="grey", alpha=0.2)
+g = g+theme_bw() +theme(legend.position="bottom")
+g
+
+## or make it real easy
+plot(ggpredict(M1), rawdata=TRUE)
+```              
+              
+### Exercise #2: Benthic Biodiversity
+
+For this study, replicate mesocosm experiments (using plastic ice containers) were used. Benthic macrofaunal single and/or multiple species (biodiversity) were manipulated in a multi-patch environment, and the release of ammonium (NH4-N), nitrate (NOx-N) and phosphate (PO4-P) concentrates were recorded from the sediment (ecosystem processes). The experiment examines the effect of macrofauna density (Hediste diversicolor, Polychaeta), and habitat heterogeneity on sediment nutrient release. 
+
+At the start of the experiment, each container was filled with homogenised sediment from mudflats on the Ythan estuary (Scotland, UK). The macrofaunal biomass (H. diversicolor) was fixed across the following levels (0, 0.5, 1, 1.5, and 2 g), and replicated within each biomass level (n = 3). The response variable is the concentration of a particular nutrient. To study the effect of habitat heterogeneity, the previous procedure was repeated for algae-enriched sediment. This gave 36 observations per nutrient, 18 enriched, and 18 non-enriched. Because there are three nutrients, the data set contains 108 samples (containers). 
+
+To analyze the concentration data from all three nutrients, we need to concatenate the 36 observations from each nutrient, resulting in a response variable of length 108 (36 × 3), one continuous explanatory variable (biomass), and two nominal explanatory variables: enrichment (with or without algae), and a variable identifying the nutrient with the levels NH4-N, NO3-N, and PO3-P.
+
+#### Read and examine the data  
+
+##### 1.	Read the data from the "Biodiversity" file.
+##### 2.	View the first few lines of data to make sure it was read correctly and view the structure of the data. 
+##### 3.	Create a boxplot showing the variation in concentration for each nutrient–enrichment combination. Is there evidence of variability among these combinations?
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+bio=read.csv(file="../../Data files/Biodiversity.csv")
+head(bio)
+str(bio)
+
+g=ggplot(bio, aes(x=Nutrient, color=Treatment, y=Concentration))+geom_boxplot()
+g
+
+```
+
+
+There are massive differences in variation in concentrations per nutrient and enrichment combination. The samples enriched with algae and with NH4, have higher concentrations and show more variation  
+
+
+#### Fit a gls model
+##### 1.	Fit a linear model to the data, using biomass, enrichment and nutrient, with all the two-way interactions, and the three-way interaction as explanatory variables. 
+##### 2.	Examine the model assumptions using residual plots. Was the assumption of homogeneity of variance met?
+##### 3.	Investigate why there is heterogeneity. Plot residuals against each of the explanatory variables. Biological knowledge suggests that treatment and nutrient levels, possibly both, may be driving the heterogeneity.
+
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+
+bio$Treatment=as.factor(bio$Treatment)
+bio$Nutrient=as.factor(bio$Nutrient)
+M0 <- lm(Concentration~Biomass * Treatment * Nutrient, data = bio)
+
+plot(M0, which = c(1), add.smooth = FALSE)
+
+plot(M0$residuals~bio$Biomass)
+boxplot(M0$residuals~bio$Treatment)
+boxplot(M0$residuals~bio$Nutrient)
+
+```
+
+
+An initial linear regression analysis, using biomass, enrichment and nutrient, with all the two-way interactions, and the three-way interaction as explanatory variables clearly showed serious violation of homogeneity  
+
+
+
+##### 4.	Fit gls models accounting for the variance in treatment, nutrient, and the interaction between treatment and nutrient. Hint: use varIdent for categorial variables.  
+
+
+##### 5.	Use the anova command to compare models and identify the best model. Plot the standardized residuals versus fitted values from the best model. Is there any sign of heterogeneity? 
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+f1 <- formula(Concentration ~ Biomass * Treatment * Nutrient)
+M0 <- gls(f1, data = bio)
+M1A <-gls(f1, data = bio, weights = varIdent(form =~1 | Treatment * Nutrient))
+M1B <-gls(f1, data = bio, weights = varIdent(form =~ 1 | Nutrient))
+M1C <-gls(f1, data = bio,weights = varIdent(form =~ 1 | Treatment))
+
+anova(M0, M1A, M1B, M1C)
+
+plot(M1A, col=1)
+
+
+```
+
+
+The AIC of the model with both nutrient and enrichment as variance covariates (M1A) is by far the best model, as judged by the AIC and BIC. Note that not all the likelihood ratio tests make sense (not all comparisons are from nested models). There is no sign of heterogeneity.  
+
+
+
+##### 6.	You have found the optimal residual variance structure. Now it is time to find the optimal fixed component. First test the significance of the three-way interaction term. Note that you need to use ML estimation to compare models.  
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+
+M2A1 <- gls(Concentration ~ Biomass + Treatment +Nutrient + Biomass:Treatment + Biomass:Nutrient + Treatment:Nutrient + Biomass:Treatment:Nutrient, weights = varIdent(form =~ 1 | Treatment * Nutrient), method = "ML", data = bio)
+
+
+M2A2 <- gls(Concentration ~ Biomass + Treatment + Nutrient + Biomass:Treatment + Biomass:Nutrient + Treatment:Nutrient, weights=varIdent(form =~ 1 | Treatment * Nutrient), method = "ML", data = bio)
+
+anova(M2A1, M2A2)
+
+# you can drop the 3-way interaction
+# now we need to drop each two-way interaction and apply a likelihood ration test
+
+vfOptim <- varIdent(form =~ 1 | Treatment*Nutrient)
+
+fFull <- formula(Concentration~Biomass + Treatment + Nutrient + Biomass:Treatment + Biomass:Nutrient + Treatment:Nutrient) 
+
+M3.Full <- gls(fFull, weights = vfOptim, method = "ML", data = bio)
+
+#Drop Biomass:Treatment
+M3.Drop1<-update(M3.Full, .~. - Biomass:Treatment)
+anova(M3.Full, M3.Drop1)
+
+#Drop Biomass:Nutrient
+M3.Drop2 <- update(M3.Full, .~. - Biomass:Nutrient)
+anova(M3.Full, M3.Drop2)
+
+#Drop Treatment:Nutrient
+M3.Drop3<-update(M3.Full, .~. - Treatment:Nutrient)
+                   
+#So, we dropped each two-way interaction term in turn, applied the likelihood ratio test, and obtained p-values. Clearly, the two way interaction term Biomass:Treatment is not significant at the 5% level and should be dropped.    
+
+#New full model
+M4.Full <- gls(Concentration~Biomass + Treatment + Nutrient + Biomass:Nutrient + Treatment:Nutrient, weights = vfOptim, method = "ML", data = bio)
+
+#Drop Biomass:Nutrient
+M4.Drop1 <- update(M4.Full, .~. -Biomass:Nutrient)
+anova(M4.Full, M4.Drop1)
+
+#Drop Treatment:Nutrient
+M4.Drop2<-update(M4.Full, .~. -Treatment:Nutrient)
+anova(M4.Full, M4.Drop2)
+
+# A p-value of 0.04 for the Biomass:fNutrient interaction is not impressive, especially not with a series of hypothesis tests. So, we will drop it as well.
+
+#Newfull
+M5.Full <- gls(Concentration ~ Biomass + Treatment + Nutrient + Treatment:Nutrient,
+weights = vfOptim, method = "ML", data = bio)
+
+#Drop Treatment:Nutrient
+M5.Drop1 <-update(M5.Full, .~.-Treatment:Nutrient)
+anova(M5.Full, M5.Drop1)
+
+#Drop biomass
+M5.Drop2 <- update(M5.Full, .~. -Biomass)
+anova(M5.Full, M5.Drop2)
+
+#The biomass term is not significant and can be dropped.
+
+#Newfull
+M6.Full<-gls(Concentration ~ Treatment + Nutrient+ Treatment:Nutrient,
+weights = vfOptim, method = "ML", data = bio)
+
+M6.Drop1<-update(M6.Full, .~. -Treatment:Nutrient)
+anova(M6.Full, M6.Drop1)
+
+#The interaction term is highly significant, so no further terms can be dropped 
+```
+
+
+##### 7.	Reapply the model with the optimal fixed structure (obtained in #6) using REML estimation. Check model assumptions. Note that one observation has a large residual and is an outlier.  
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+
+MFinal <- gls(Concentration ~ Treatment *  Nutrient, weights = vfOptim, method = "REML", data = bio)
+
+E <- resid(MFinal, type = "normalized")
+Fit <- fitted(MFinal)
+op <- par(mfrow = c(1, 2))
+plot(x = Fit, y = E,
+xlab = "Fitted values", ylab = "Residuals",
+main = "Residuals versus fitted values")
+identify(Fit, E)
+hist(E, nclass = 15)
+par(op)
+```
+
+##### 8.	Present the final model summary and plot the model results
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+summary(MFinal)
+tab_model(MFinal, show.se=TRUE)
+
+#ugly but easy
+boxplot(predict(MFinal) ~ Treatment * Nutrient, data = bio)
+
+#ggeffects
+result <- ggpredict(MFinal, c("Treatment", "Nutrient"))
+plot(result)
+
+```
+
+##### 8.	Refit the model without the outlier; find the optimal random and fixed structures. How do the results differ when the outlier is excluded?
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+
+#This is how you identify and remove the outlier - i will let you  work on the modeling
+
+E <- resid(MFinal, type = "normalized")
+m=E>3
+bio_1<- bio[-26, ]
+```

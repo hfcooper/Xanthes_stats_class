@@ -1,0 +1,204 @@
+---
+title: "Zero - Workshop Solutions"
+date: "2025-08-05"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+    css: styles.css
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r include=FALSE, results='hide'}
+library(performance)
+library(glmmTMB)
+library(car)
+library(lme4)
+library(lmtest)
+library(MuMIn)
+library(performance)
+library(ggplot2)
+library(MASS)
+library(dplyr)
+library(DHARMa)
+library(ggeffects)
+library(sjPlot)
+```
+
+
+### 1. Fishing 
+
+These data (fish.csv) come from a survey of 250 groups that visited a state park. The dataset includes:
+- `count`: number of fish caught by the group
+- `child`: number of children in the group
+- `persons`: total number of people in the group
+- `camper`: 1 if the group brought a camper, 0 otherwise
+
+#### 1. Visualize the distribution of fish counts. What does the distribution look like?
+```{r}
+hist(fish$count, breaks = 20)
+```
+
+#### 2. Fit a Poisson and Negative Binomial model without zero-inflation. Compare the models using AIC.
+```{r}
+poiss_fish <- glmmTMB(count ~ child + camper + persons, family = poisson, data = fish)
+nb_fish <- glmmTMB(count ~ child + camper + persons, family = nbinom2, data = fish)
+AIC(poiss_fish, nb_fish)
+```
+
+#### 3. Fit a zero-inflated Poisson model with `child` as the predictor of zero inflation. Interpret the zero-inflation part.
+```{r}
+zip_fish <- glmmTMB(count ~ child + camper + persons, ziformula = ~ child, family = poisson, data = fish)
+summary(zip_fish)
+```
+
+#### 4. Fit a zero-inflated Negative Binomial model with `child` in the zero-inflation part. Is the fit improved?
+```{r}
+zinb_fish <- glmmTMB(count ~ child + camper + persons, ziformula = ~ child, family = nbinom2, data = fish)
+summary(zinb_fish)
+```
+
+#### 5. Compare AIC for the Poisson, Negative Binomial, and both zero-inflated models. Which model is best?
+```{r}
+AIC(poiss_fish, nb_fish, zip_fish, zinb_fish)
+```
+
+#### 6. For the best model, interpret the coefficients. What variables increase or decrease the number of fish caught?
+```{r}
+summary(zinb_fish)
+tab_model(zinb_fish)
+```
+
+##### Count model (number of fish caught)
+- **Intercept (-1.66)**: Baseline log-count of fish for a group with no children, no camper, and one person.
+- **Child (-1.2056)**: Each additional child reduces the expected number of fish caught by a factor of exp(-1.2056) ≈ 0.30 — a **70% decrease** per child.
+- **Camper (0.5834)**: Groups with a camper catch exp(0.5834) ≈ 1.79 times more fish than those without a camper.
+- **Persons (1.0516)**: Each additional person in the group increases expected fish caught by exp(1.0516) ≈ 2.86 times.  
+
+
+#### 7. What does the zero-inflation part tell you? Are groups with more children more likely to have false zeros?
+```{r}
+summary(zinb_fish)
+```
+
+##### Zero-inflation model (probability of a structural zero)
+- **Intercept (-4.43)**: Low baseline log-odds of being an inflated zero for a group with no children.
+- **Child (2.9263)**: Each additional child increases the odds of being an inflated zero by exp(2.9263) ≈ 18.65 — indicating groups with more children are much more likely to have false zeros (i.e., no fish caught despite conditions where they might have).  
+
+
+#### 8. Plot simulated residuals using DHARMa for the best model. Do the residuals indicate problems?
+
+```{r}
+sim_out <- simulateResiduals(zinb_fish)
+plot(sim_out)
+```
+
+plotQQunif (left panel) creates a qq-plot to detect overall deviations from the expected distribution, by default with added tests for correct distribution (KS test), dispersion and outliers. Note that outliers in DHARMa are values that are by default defined as values outside the simulation envelope, not in terms of a particular quantile. Thus, which values will appear as outliers will depend on the number of simulations. If you want outliers in terms of a particular quantile, you can use the outliers() function.
+
+plotResiduals (right panel) produces a plot of the residuals against the predicted value (or alternatively, other variable). Simulation outliers (data points that are outside the range of simulated values) are highlighted as red stars. These points should be carefully interpreted, because we actually don’t know “how much” these values deviate from the model expectation. Note also that the probability of an outlier depends on the number of simulations, so whether the existence of outliers is a reason for concern depends also on the number of simulations
+
+#### 9. Plot residuals against `child`, `camper`, and `persons`. Are there any patterns?
+```{r}
+plotResiduals(sim_out, form = fish$child)
+plotResiduals(sim_out, form = fish$camper)
+plotResiduals(sim_out, form = fish$persons)
+```
+
+The residuals look great!
+
+#### 10. What are your final conclusions about what drives fish count and zero-inflation in this dataset?
+
+- Larger groups and those with campers catch more fish.
+- More children in the group greatly reduce catch rates and increase the likelihood of zero catches due to zero inflation (do not go fishing with children)   
+
+
+
+### 2. Squirrel behavior 
+
+For this exercise, you will consider the nuts data set (nuts.csv). These data were originally reported by Flaherty et al (2012). Researchers recorded information about squirrel behavior and forest attributes across various plots in Scotland’s Abernathy Forest. The study focused on the following variables:
+
+cones = number of cones stripped by red squirrels per plot
+sntrees = standardized number of trees per plot
+sheight = standardized mean tree height per plot
+scover = standardized percentage of canopy cover per plot
+
+```{r}
+nuts=read.csv(file="../../Data files/nuts.csv")
+names(nuts)
+```
+
+
+#### 1. Fit and compare multiple count models:
+- Fit a Poisson model and a negative binomial model relating `cones` to `sntrees`, `sheight`, and `scover`.
+- Fit zero-inflated versions of each, assuming constant zero-inflation (`ziformula = ~1`).
+- Fit a hurdle model using both `truncated_poisson` and `truncated_nbinom2`. Assume a constant zero inflation.
+- Compare all models using AIC.
+
+```{r}
+# 1) Standard models
+m_p   <- glmmTMB(cones ~ sntrees + sheight + scover, family = poisson,  data = nuts)
+m_nb  <- glmmTMB(cones ~ sntrees + sheight + scover, family = nbinom2, data = nuts)
+
+# 2) Zero-inflated (constant inflation)
+m_zip  <- glmmTMB(cones ~ sntrees + sheight + scover, ziformula = ~ 1,
+                  family = poisson,  data = nuts)
+m_zinb <- glmmTMB(cones ~ sntrees + sheight + scover, ziformula = ~ 1,
+                  family = nbinom2, data = nuts)
+
+# 3) Hurdle models (two-part: zero vs positive, then truncated count on positives)
+m_hurd_pois <- glmmTMB(
+  cones ~ sntrees + sheight + scover,
+  ziformula = ~ 1,
+  family = truncated_poisson,
+  data = nuts
+)
+
+m_hurd_nb <- glmmTMB(
+  cones ~ sntrees + sheight + scover,
+  ziformula = ~ 1,
+  family = truncated_nbinom2,
+  data = nuts
+)
+
+# 4) Compare all models with AIC
+all_aic <- AIC(m_p, m_nb, m_zip, m_zinb, m_hurd_pois, m_hurd_nb)
+all_aic$delta <- all_aic$AIC - min(all_aic$AIC)
+all_aic[order(all_aic$AIC), ]
+```
+
+#### 2. Plot and interpret the two best models. Explain how parameters differ between a zero-inflated model and the model without zero-inflation. What do the zero-inflation model coefficients mean?   
+
+```{r}
+summary(m_nb)
+plot(ggpredict(m_nb), rawdata=TRUE)
+tab_model(m_nb)
+
+summary(m_zinb)
+plot(ggpredict(m_zinb), rawdata=TRUE)
+tab_model(m_zinb, m_nb)
+```
+
+- **Negative binomial model (count part):** Squirrel cone-stripping increases with canopy cover (positive significant coefficient). A coefficient of 0.579 means that for each 1 standard deviation increase in canopy cover, the expected number of cones stripped increases by a factor of exp(0.579) ≈ 1.78 — about 78% more cones. Standardized number of trees shows a weak positive effect (p ≈ 0.09), and tree height is not significant.
+- **Zero-inflated negative binomial model:** Count coefficients are very similar to the NB model. The zero-inflation intercept (-3.29) corresponds to a constant structural zero probability of exp(-3.29) / (1 + exp(-3.29)) ≈ 3.6%.
+- **Implication:** Adding a constant zero-inflation term does not change the ecological conclusions—canopy cover remains the strongest predictor of cone-stripping.
+
+
+#### 3. Assess model fit using diagnostic plots. Plot residuals against fitted values and each predictor. 
+```{r}
+# DHARMa simulation-based residuals
+best <- m_zinb  # or m_nb depending on AIC above
+sim <- simulateResiduals(best)
+plot(sim)
+
+# Residuals vs predictors (to check misspecification patterns)
+plotResiduals(sim, form = nuts$sntrees)
+plotResiduals(sim, form = nuts$sheight)
+plotResiduals(sim, form = nuts$scover)
+```
+
+
+

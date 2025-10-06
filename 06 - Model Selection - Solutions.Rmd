@@ -1,0 +1,155 @@
+---
+title: "Model Selection Workshop - Solutions"
+author: "Xanthe Walker"
+date: "2025-08-04"
+output:
+  html_document: default
+  word_document: default
+---
+
+
+#### Maryland Biological Stream Survey. 
+
+We are interested in exploring the relationship between abundance of longnose dace and chemical and biological characteristics of the streams in which they were counted.  
+
+Predictors in the data set include:
+
+- **stream**: name of each sampled stream (i.e., the name associated with each case). 
+- **longnosedace**: number of longnose dace (*Rhinichthys cataractae*) per 75-meter section of stream.
+- **acreage**: area (in acres) drained by the stream. 
+- **do2**: the dissolved oxygen (in mg/liter). 
+- **maxdepth**: the maximum depth (in cm) of the 75-meter segment of stream. 
+- **no3**: nitrate concentration (mg/liter). 
+- **so4**: sulfate concentration (mg/liter). 
+- **temp**: the water temperature on the sampling date (in degrees C). 
+
+1. Read in the data set longnosedace.csv
+
+```{r message=FALSE, warning=FALSE}
+library(MASS)
+library(MuMIn)    
+library(nlme)
+
+longnosedace=read.csv(file="../../Data files/longnosedace.csv")
+```
+
+2. Fit a model containing all of the predictor variables in the data set (other than `stream`). Scale the predictors in the model. 
+
+Using the estimated coefficients and their SEs, comment on whether the variables appear to be: a) statistically significant (i.e., do we have evidence to suggest their coefficients are non-zero?);  and b) their potential biological significance (are the estimated effects large or *potentially* large?).  Assume for now that the assumptions of the model are met (some of the assumptions are likely problematic).
+
+
+```{r}
+fullmod<-lm(longnosedace ~ scale(acreage) + scale(do2) + scale(maxdepth) +
+              scale(no3) + scale(so4) + scale(temp), data = longnosedace, 
+            na.action = "na.fail")	 
+summary(fullmod)
+```
+
+We see that `acreage` and `no3` are *statistically significant* at the  $\alpha =0.05$ level, and `maxdepth` is *statistically significant* at the $\alpha = 0.1$ level. The coefficients for these 3 variables, and to a lesser extent `temp` and `do2`, are quite large relative to the intercept (remember, since we centered and scaled all of our variables, the intercept = 38.8 estimates the mean number of fish when all predictor variables are set to their mean values). For example, the estimated coefficient associated with `d02` = 6.28 suggests that we expect to see, on average, 6 more fish as we increase `d02` by 1 sample sd from its sample mean. Nonetheless, we also have quite a bit of uncertainty associated with each of our estimates and thus, it is also possible that this coefficient is 0 or near 0. 
+
+
+We might decide that it would be beneficial to simplify the model by dropping predictors that do not appear to explain much of the variability in the abundance data. Having a simpler model could make it easier to update the model in the future (by reducing the needs to collect some of the predictor data) and may also improve our predictions by reducing some of the noise associated with variables of little importance.
+
+
+3. Find the optimal fixed effect structure or the minimum adequate model by completing log-likelihood ratio tests of the reduced model against the full model. 
+
+```{r}
+fullmod1<-gls(longnosedace ~ scale(acreage) + scale(do2) + scale(maxdepth) +
+              scale(no3) + scale(so4) + scale(temp), data = longnosedace, 
+            na.action = "na.fail", method="ML")	 
+
+drop1(fullmod1, test="Chisq")
+
+newmodel=gls(longnosedace ~ scale(acreage) + scale(maxdepth) + 
+    scale(no3), data = longnosedace, na.action = "na.fail", method="ML")	 
+
+drop1(newmodel, test="Chisq")
+
+```
+
+The best model, as chosen by model comparisons of the full versus reduced models, appears to be one with acreage, maxdepth, and no3. The significance of maxdepth is on the margin and we will retain it in the model. You could have also chosen to drop it. 
+
+
+4. Try to find the "best" model using `stepAIC` in the `MASS` library. How do these results compare to those using the LRT of the full vs. reduced. 
+
+```{r}
+stepAIC(fullmod)  
+```
+The best model, as chosen by stepAIC, appears to be one with acreage, maxdepth, and no3. This is the same as the full vs. reduced based on LRT. Note that this will not always be the case. 
+
+
+5. Fit the model chosen using `stepAIC` and inspect the coefficients and their presumed statistical significance using the `summary` function. 
+
+```{r}
+reducedmod<-lm(longnosedace ~ scale(acreage) + scale(maxdepth) +  scale(no3), 
+               data = longnosedace, na.action = "na.fail")	 
+summary(reducedmod)
+```
+Not surprisingly, we have eliminated the variables with the largest p-values.  We see that `acreage` and `no3` are still *statistically significant* at the  $\alpha =0.05$ level, and `maxdepth` is *statistically significant* at the $\alpha = 0.1$ level.  Yet, if we report this model, we will have no idea that other predictors might have large (but highly uncertain) effects.
+
+6. Use the `dredge` function to fit all possible models formed by considering the different combinations of predictor variables (a total of 64 models in this case).  Save the output to an object named `modset` and inspect the results by typing `modset` in your R script.  Is there a clear cut "best" model (as judged by AIC)?  
+
+```{r}
+modset <- dredge(fullmod) # fit all possible models containing some combination of the predictors
+modset
+```
+We see that there are several models that all have similar AIC values (6 different models are within 2 $\Delta$AIC units of the "top" model).
+
+7. Use `model.avg(modset, subset = delta < 4)` to average coefficients across all models that are within 4 AIC units from the best model.  
+
+```{r}
+model.avg(modset, subset = delta < 4)   
+```
+
+
+8. Use `confset.95p <- get.models(modset, cumsum(weight) <= .95)` to find the set of models such that the combined weight of the models is $\le$ 0.95.
+
+```{r}
+confset.95p <- get.models(modset, cumsum(weight) <= .95) 
+```
+
+
+9. Use `avgmod.95p <- model.avg(confset.95p)` to  average the coefficients across models in the "confidence set", and `summary(avgmod.95p)` to explore model-averaged parameter estimates.  The coefficient table "(with shrinkage)" averages a 0 whenever a predictor is not included in a model. Rough model-averaged confidence intervals can be obtained by taking $\hat{\beta} \pm$ $z^*$SE (although the development and testing of methods for quantifying uncertainty associated with model-averaged quantities is still a very active area of statistical research).
+
+```{r}
+avgmod.95p <- model.avg(confset.95p)  
+summary(avgmod.95p)  
+```
+
+
+10. We have now done a few different model strategies abut still need to evaluate the model. Perform k-fold cross-validation on the 'best model' found using the dredge function (question 5). How do the cross-validation estimates of R2 and RMSE compare to the estimates provided by lm. Note that if you are using the performance package you will need to scale your predictor variables first and not just scale them in the model. 
+
+```{r}
+
+#Option 1 with caret package 
+library(caret)
+summary(reducedmod)
+
+set.seed(1045) 
+
+train_control <- trainControl(method = "cv",
+                              number = 10)
+
+# NOTE: you could use the following for repeated k-fold CV
+#train_control <- trainControl(method = "repeatedcv",
+                             # number = 10, repeats=5)
+
+model <- train(longnosedace ~ scale(acreage) + scale(maxdepth) + 
+    scale(no3), data = longnosedace,
+               method = "lm",
+               trControl = train_control)
+
+print(model)
+summary(reducedmod)$r.squared
+summary(reducedmod)$sigma # this is RMSE
+
+#Option 2 with performance package - NOTE you cannot maintain the scale function in your predictors and I have removed it here for simplicity.
+library(performance)
+fullmodel_lm<-lm(longnosedace ~ acreage + maxdepth + no3, data=longnosedace)
+performance(fullmodel_lm)
+performance_cv(fullmodel_lm, data=longnosedace, method = "k_fold", k = 5, stack = FALSE)
+
+
+```
+
+ 

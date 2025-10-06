@@ -1,0 +1,188 @@
+---
+title: "Workshop #2 Data Exploration - Solutions"
+author: "Xanthe Walker"
+date: "08-01-2025"
+output:
+  html_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(dplyr)
+```
+
+
+# EXERCISES  
+## 1 – Michigan trees  
+
+#### 1.	Read in the Michigan tree species data (michigan_trees.csv). Examine the structure of the data and make any necessary changes. Hint: explore the levels of 'species'  
+
+```{r, inlcude=FALSE}
+
+mich=read.csv(file="../../Data files/michigan_trees.csv")
+str(mich)
+levels(as.factor(mich$species))
+mich=mutate(mich, species=ifelse(species=="#whiteoak", "whiteoak", species))
+```
+
+#### 2.	We want to compare mean diameter at breast height (dbh) between each species. Assess visually whether DBH is normally distributed.  
+
+```{r, inlcude=FALSE}
+hist(mich$dbh)
+```
+  
+#### 3.	Are there outliers in DBH?  
+  
+```{r, inlcude=FALSE}
+boxplot(mich$dbh)
+plot(mich$dbh)
+dotchart(mich$dbh)
+``` 
+
+  
+#### 4.	Assess visually whether there is equal variance in DBH between each species.   
+  
+```{r, inlcude=FALSE}
+boxplot(mich$dbh ~ mich$species)
+```
+  
+#### 5.	Based on these plots, do you think an ANOVA is an appropriate test comparing average dbh in each species?  
+
+```{r, inlcude=FALSE}
+#No. Because variance is unequal between species
+```
+  
+#### 6.	Enter the following code: ` m1 <- aov(dbh ~ species, data = data_name)` where data_name is the name of your data frame. You just performed an ANOVA.  
+  
+```{r, inlcude=FALSE}
+m1 <- aov(dbh ~ species, data = mich)
+```
+  
+#### 7.	Plot the model residuals as a function of the fitted values (remember ~ from the lesson). Does it seem like our model fit the data?  
+
+```{r, inlcude=FALSE}
+plot(m1$residuals~m1$fitted.values)
+```
+  
+#### 8.	Make a boxplot of residuals as a function of species.   
+  
+```{r, inlcude=FALSE}
+boxplot(m1$residuals ~ mich$species)
+```
+
+
+## 2. Methane  
+
+Methane (CH4), along with carbon dioxide (CO2), ozone (O3), and nitrous oxide (NO), constitutes an important greenhouse gas that seriously affects the temperature of the planet. It has been suggested that atmospheric CH4 emissions have contributed to approximately 20% of Earth’s warming since pre-industrial times, raising concerns about how the climate could be affected. It is therefore important to comprehend how CH4 emissions from different ecosystems will respond to expected increases in global temperature.  
+
+We want to quantify how CH4 fluxes are influenced by temperature and ecosystem type. The database (flux.csv) consists of 1,431 measurements of CH4 emission and temperature, measured seasonally at 127 field sites worldwide and including wetlands, rice paddies, and aquatic ecosystems.  
+
+#### 1. Read in the data (flux.csv), examine the structure, and change variable types as needed.   
+
+```{r}
+dat=read.csv(file="../../Data files/flux.csv")
+str(dat)
+dat$site=as.factor(dat$site)
+dat$ecosystem.type=as.factor(dat$ecosystem.type)
+dat$flux=as.numeric(dat$flux)
+dat$temp=as.numeric(dat$temp)
+dat$latitude=as.numeric(dat$latitude)
+dat$longitude=as.numeric(dat$longitude)
+```
+
+
+### Use data exploration techniques to address the following questions:  
+  
+#### 2. Is the response variable of flux normally distributed?   
+
+```{r}
+hist(dat$flux)
+#no
+```
+  
+#### 3.	Are there outliers in the response variable (flux) and the covariates (temp, latitude, longitude)?  
+  
+
+```{r}
+#plot flux
+plot(dat$flux)
+dotchart(dat$flux)
+boxplot(dat$flux)
+
+#plot temp
+plot(dat$temp)
+dotchart(dat$temp)
+boxplot(dat$temp)
+
+#plot latitude
+plot(dat$latitude)
+dotchart(dat$latitude)
+boxplot(dat$latitude)
+
+#plot longitude
+plot(dat$longitude)
+dotchart(dat$longitude)
+boxplot(dat$longitude)
+```
+  
+#### 4.	Is there collinearity between temp, latitude, longitude, and ecosystem?  
+  
+```{r}
+library(car)
+m=lm(flux~temp+latitude+longitude+ecosystem.type, data=dat)
+vif(m)
+#no. all less than 3.
+
+plot(dat)
+
+library(GGally)
+ggpairs(data=select(dat, flux, temp, latitude, longitude, ecosystem.type))
+# but some strong correlations are shown here - so need to be careful! 
+```
+  
+#### 5.	Are there equal variances in flux across different ecosystem types?  
+  
+```{r}
+boxplot(dat$flux ~ dat$ecosystem.type)
+m <- lm(dat$flux ~ dat$ecosystem.type)
+plot(m$residuals ~ m$fitted.values)
+
+# yes, relatively equal. 
+```
+  
+#### 6.	Is the quality of the data good enough to allow for the interaction between temperature and ecosystem?  
+  
+
+```{r}
+coplot(flux ~ temp | ecosystem.type,
+       data = dat,
+       panel = function(x, y, ...) {
+         tmp <- lm(y ~ x, na.action = na.omit)
+         abline(tmp)
+         points(x, y) })	
+
+# yes. 
+```
+  
+#### 7.	Do we have multiple observations per site? Are observations of the response variable independent  
+  
+```{r}
+#names(dat)
+dat1=dat%>%
+  group_by(site)%>%
+  summarize(count=n())
+
+#no - would have to include a random effect to account for non-independence.
+```
+  
+#### 8.	Based on the data exploration what type of analysis would you recommend?  
+  
+```{r}
+#There are a few options to explore
+#1. Fit a linear mixed model with site as a random effect
+#2, Model increasing variance with temperature with a variance structure
+#3. Fit a generalized linear mixed effect model with site as a random effect, gaussian distribution and a log link
+#4. Transform the data
+```
+

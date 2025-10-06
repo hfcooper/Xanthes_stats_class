@@ -1,0 +1,363 @@
+---
+title: "10 Workshop – Zero-Truncated and Zero-Inflated Models"
+author: "Xanthe Walker"
+date: "2025-08-06"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: false
+---
+
+#
+```{r setup, include=FALSE}
+library(ggplot2)
+library(dplyr)
+library(glmmTMB)
+library(MASS)
+library(sjPlot)
+library(performance)
+library(DHARMa)
+library(ggeffects)
+```
+
+## Introduction
+
+Many ecological count datasets include zeros — and in some cases, **only non-zero values are observed**, or **there are more zeros than expected** under common distributions like the Poisson or negative binomial. This workshop introduces two modeling approaches designed for such data:
+
+- **Part 1: Zero-Truncated Models** – when zero counts are not observed (e.g., only positive counts recorded)
+- **Part 2: Zero-Inflated and Hurdle Models** – when there are excess zeros in the dataset, due to structural, observational, or sampling processes
+
+We will use real ecological datasets and explore models using `glmmTMB` and `DHARMa`.
+
+
+## Part 1: Zero-Truncated Models – Snakes Dataset
+
+### Background
+
+We will analyze data on the number of days that road-killed snakes remained visible on roads before decomposing or being removed. This variable (`N_days`) is a **count** with **no observed zeros** (i.e., we only observe carcasses that were present at least 1 day). Therefore, this dataset is a classic candidate for **zero-truncated modeling**
+
+The predictors include:
+- `Tot_Rain`: Total rainfall (mm)
+- `Road_Loc`: Location on the road (lane or shoulder)
+
+We will:
+- Explore the distribution of the response
+- Fit and compare standard and truncated negative binomial models
+- Interpret model results and discuss when zero-truncated models are necessary
+
+### Load data
+```{r}
+Snakes <- read.csv("../../Data files/snakes.csv")
+```
+
+### Explore data
+```{r}
+ggplot(Snakes, aes(x = N_days)) + geom_histogram(binwidth = 1)+labs(y="Frequencies",x = "Days on road")+theme_bw()
+
+mean(Snakes$N_days)
+var(Snakes$N_days)
+```
+
+**Note:**
+- The **mean** number of days is lower than the **variance**, indicating **overdispersion**.
+- This suggests a negative binomial model may be more appropriate than Poisson.
+- Zero counts are absent due to study design – we only observe carcasses that remained on the road for ≥1 day.
+
+### Fit standard negative binomial model
+```{r}
+nb_tmb <- glmmTMB(N_days ~ Road_Loc + Tot_Rain, data = Snakes, family = nbinom2)
+summary(nb_tmb)
+```
+
+`nbinom2` assumes variance increases **quadratically** with the mean. 
+`nbinom1` assumes variance increases **linearly**. 
+`nbinom2` is more flexible and is typically used
+
+Although the regular negative binomial model will run, we know that the data are zero truncated and so we shoudl try a zero-truncated model instead. 
+
+### Fit a zero-truncated model
+```{r}
+ztnb_tmb <- glmmTMB(N_days ~ Road_Loc + Tot_Rain, data = Snakes, family = truncated_nbinom2)
+summary(ztnb_tmb)
+```
+
+**Zero-truncated models** account for the absence of zeros in the data. Parameter estimates will typically differ from standard NB models, especially when low counts dominate the data.
+
+
+**Use AIC to compare model fit.** Lower AIC = better fit.
+
+### Model comparison
+```{r}
+AIC(ztnb_tmb, nb_tmb)
+summary(ztnb_tmb)
+tab_model(ztnb_tmb, show.se = TRUE, show.icc = FALSE)
+```
+
+**Interpreting coefficients in a truncated model:**  
+The interpretation is similar to other GLMs — coefficients are on the log scale.  
+Exponentiating them (`exp(coef)`) gives the **incidence rate ratio (IRR)**: the multiplicative change in expected count per 1-unit (or 1-SD) increase in the predictor.  
+
+For example:
+```{r}
+exp(fixef(ztnb_tmb)$cond)  # IRRs for the count part
+```
+
+- **Road_LocV:** `IRR ≈ 3.14` → snakes in location **V** (the shoulder) are expected to remain on the road about **3.14× longer** (≈ **+214%**) than the reference location, holding rainfall constant.
+- **Tot_Rain:** `IRR ≈ 1.075` → each **1-unit increase** in total rainfall is associated with about a **7.5% increase** in expected days, holding road location constant.
+
+> General rule: for any coefficient β, **IRR = exp(β)**. Percent change ≈ **(IRR − 1) × 100%**
+
+
+
+
+## Part 2: Zero-Inflated and Hurdle Models – ParasiteCod Dataset
+
+### Background
+
+We will analyze data from a survey of parasites in cod fish collected along the coast of Finnmark, Norway. The response variable `Intensity` represents the **count of parasites per fish**, and many fish have **zero parasites**.
+
+#### Possible explanations for zero counts include:
+- **Species error** – fish is suitable, but the parasite is not there
+- **Design error** – poor sampling effort (e.g., only sampled fish that were never exposed to the parasite)
+- **Observer error** – parasites are present but undetected
+- **Structural zeros** – a true zero. fish were in contact with parasite and parasite is note there. 
+
+Understanding which types of zeros are likely helps determine the right model:
+- **Zero-inflated models** assume some observations come from a separate process that generates extra zeros.
+- **Hurdle models** assume a two-step process: one determines presence/absence, another determines count.
+
+
+
+### Load and prepare data
+```{r}
+ParasiteCod <- read.csv("../../Data files/ParasiteCod.csv")
+ParasiteCod$fArea <- factor(ParasiteCod$Area)
+ParasiteCod$fYear <- factor(ParasiteCod$Year)
+
+# Remove missing values
+ParasiteCod2 <- ParasiteCod %>% 
+  filter(!is.na(Intensity), !is.na(fArea), !is.na(fYear), !is.na(Length))
+```
+
+### Explore response
+```{r}
+ggplot(ParasiteCod2, aes(x = Intensity)) + geom_histogram(binwidth = 1)+labs(y="Frequencies",x = "Parasite coun")+theme_bw()
+
+mean(ParasiteCod2$Intensity)
+var(ParasiteCod2$Intensity)
+```
+
+**Note:** The distribution is highly zero-inflated and overdispersed. A standard Poisson model is likely a poor fit.
+
+
+
+### Fit Zero-Inflated Poisson model
+```{r}
+Zip1 <- glmmTMB(Intensity ~ fArea*fYear + Length, 
+                ziformula = ~ fArea*fYear + Length,
+                data = ParasiteCod2, family = poisson)
+summary(Zip1)
+```
+
+The `ziformula` uses a logistic regression model (binomial dist) to estimate the probability that an observation is from the **zero-inflation process**, which means it predicts whether an observation is an excess zero (i.e., zero from the zero-inflation process) or comes from the regular count-generating process. Setting it to `~1` assumes the zero-inflation is contant for all observations. 
+
+Before we can trust this summary output, we need to ensure that the model fits. We need to check if there is still overdispersion. 
+
+If the overdispersion in a Poisson GLM is caused by the excessive number of zeros, then the ZIP will take care of the overdispersion, and we are finished. If the overdispersion is not caused by the zeros, then ZIP is not the appropriate model.
+
+```{r}
+check_overdispersion(Zip1)
+```
+
+We can see that the data are still overdispersed. And we should try fitting a ZINB.
+
+
+### Fit Zero-Inflated Negative Binomial (ZINB)
+```{r}
+Zinb1 <- glmmTMB(Intensity ~ fArea*fYear + Length, 
+                 ziformula = ~ fArea*fYear + Length,
+                 data = ParasiteCod2, family = nbinom2)
+```
+
+The only thing that changed is the family that we specify. We then use AIC to compare the two model types. 
+
+### Model comparison
+```{r}
+AIC(Zip1, Zinb1)
+```
+
+The zero-inflated negative binomial is a much better fit, but we should still check for overdispersion. 
+
+### Diagnostics and residual checks
+```{r}
+simulationOutput <- simulateResiduals(Zinb1)
+plot(simulationOutput)
+check_overdispersion(Zinb1)
+```
+
+Although the model seems to fit the data well, we are not done yet. We need to complete model selection
+
+### Model selection
+
+We will compare the full model with no terms dropped to 
+- Drop length from count model
+- Drop Area X Year from the count model
+- Drop length from the logistic model (or the zero versus non zero model)
+- Drop Area X Year from the logistic model
+
+
+```{r}
+Zinb2 <- glmmTMB(Intensity ~ fArea*fYear, 
+                 ziformula = ~ fArea*fYear + Length,
+                 data = ParasiteCod2, family = nbinom2)
+
+Zinb3 <- glmmTMB(Intensity ~ fArea+fYear+Length, 
+                 ziformula = ~ fArea*fYear + Length,
+                 data = ParasiteCod2, family = nbinom2)
+
+Zinb4 <- glmmTMB(Intensity ~ fArea*fYear + Length, 
+                 ziformula = ~ fArea*fYear,
+                 data = ParasiteCod2, family = nbinom2)
+
+Zinb5 <- glmmTMB(Intensity ~ fArea*fYear + Length, 
+                 ziformula = ~  fArea+fYear+Length,
+                 data = ParasiteCod2, family = nbinom2)
+
+AIC(Zinb1, Zinb2, Zinb3, Zinb4, Zinb5)
+```
+
+`Zinb3` (no interaction in the count model) had the lowest AIC.
+
+### model summary and plot the predicted values. 
+```{r}
+tab_model(Zinb3)
+# plots the predicted count data
+plot(ggpredict(Zinb3))
+
+# plot the predicted zero-inflated probabilities
+plot(ggpredict(Zinb1, terms=c("fArea", "fYear"), type="zi_prob"))
+plot(ggpredict(Zinb1, terms=c("Length"), type="zi_prob"))
+```
+
+**Model Interpretation**
+
+**Count model:**  
+- Parasite counts were highest in **Area 4** and **Year 2000**, especially among **smaller fish**.  
+- Area 4 had an **incidence rate ratio (IRR)** of 2.49 compared to Area 1, meaning a **149% higher infection rate**.  
+- Year 2000 showed a **59% increase** in infection rate over 1999.  
+- Fish length had an IRR of 0.97, indicating a **3% decrease** in infection rate per unit increase in length.
+
+**Zero-inflation model:**  
+- The **probability of false zeros** decreased with increasing fish length — smaller fish were more likely to be misclassified as uninfected.  
+- The probability of false zeros also varied by **Area × Year**, with the **highest risk** in **Area 1, Year 2001**.  
+- For odds ratios < 1, use:
+  Percent change = (1 / odds - 1) × 100
+  
+  
+
+
+### Hurdle models
+
+Hurdle models estimate two separate parts:
+- A **binary model** (zero vs. positive)
+- A **truncated count model** (for positives only)
+
+You might use this is you think of the process that gnerates the zeros versus ones is very different. 
+
+The nice part about usign glmmTMB is that you can also just a run a simple truncated model – if the ziformula was left blank it would just be ignored and then you are jut fitting the truncated family with no zer dispersion!!
+
+
+### Fit Hurdle Model (ZAP and ZANB)
+```{r}
+Hurd1 <- glmmTMB(Intensity ~  fArea*fYear + Length, ziformula = ~  fArea*fYear + Length,
+                    data = ParasiteCod2, family = "truncated_poisson")
+
+Hurd2 <- glmmTMB(Intensity ~  fArea*fYear + Length, ziformula = ~  fArea*fYear + Length,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+```
+
+### Compare models
+```{r}
+AIC(Hurd1, Hurd2)
+```
+
+### Model selection
+
+```{r}
+Hurd3 <- glmmTMB(Intensity ~  fArea*fYear, ziformula = ~  fArea*fYear + Length,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+
+Hurd4 <- glmmTMB(Intensity ~  fArea+fYear + Length, ziformula = ~  fArea*fYear + Length,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+
+Hurd5 <- glmmTMB(Intensity ~  fArea*fYear + Length, ziformula = ~  fArea*fYear,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+
+Hurd6 <- glmmTMB(Intensity ~  fArea*fYear + Length, ziformula = ~  fArea+fYear,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+
+AIC(Hurd2, Hurd3,Hurd4,Hurd5,Hurd6)
+
+Hurd7 <- glmmTMB(Intensity ~  fArea+fYear + Length, ziformula = ~  fArea*fYear,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+Hurd8 <- glmmTMB(Intensity ~  fArea+fYear + Length, ziformula = ~  fArea+fYear,
+                    data = ParasiteCod2, family = "truncated_nbinom2")
+
+AIC(Hurd7, Hurd8)
+
+#Hurd7 is the final model
+```
+
+
+
+### Visualize model predictions
+```{r, fig.width=6, fig.height=6}
+plot(ggpredict(Hurd7))
+plot(ggpredict(Hurd7, terms = c("fArea", "fYear"), type = "zi_prob"))
+```
+
+
+## Exercises
+
+
+### 1. Fishing 
+
+These data (fish.csv) come from a survey of 250 groups that visited a state park. The dataset includes:
+- `count`: number of fish caught by the group
+- `child`: number of children in the group
+- `persons`: total number of people in the group
+- `camper`: 1 if the group brought a camper, 0 otherwise
+
+1. Visualize the distribution of fish counts. What does the distribution look like?
+2. Fit a Poisson and Negative Binomial model without zero-inflation. Compare the models using AIC.
+3. Fit a zero-inflated Poisson model with `child` as the predictor of zero inflation. Interpret the zero-inflation part.
+4. Fit a zero-inflated Negative Binomial model with `child` in the zero-inflation part. Is the fit improved?
+5. Compare AIC for the Poisson, Negative Binomial, and both zero-inflated models. Which model is best?
+6. For the best model, interpret the coefficients. What variables increase or decrease the number of fish caught?
+7. What does the zero-inflation part tell you? Are groups with more children more likely to have false zeros?
+8. Plot simulated residuals using DHARMa for the best model. Do the residuals indicate problems?
+9. Plot residuals against `child`, `camper`, and `persons`. Are there any patterns?
+10. What are your final conclusions about what drives fish count and zero-inflation in this dataset?
+
+### 2. Squirrel behavior 
+
+For this exercise, you will consider the nuts data set (nuts.csv). These data were originally reported by Flaherty et al (2012). Researchers recorded information about squirrel behavior and forest attributes across various plots in Scotland’s Abernathy Forest. The study focused on the following variables:
+
+cones = number of cones stripped by red squirrels per plot  
+sntrees = standardized number of trees per plot  
+sheight = standardized mean tree height per plot  
+scover = standardized percentage of canopy cover per plot  
+
+1. Fit and compare multiple count models:
+- Fit a Poisson model and a negative binomial model relating `cones` to `sntrees`, `sheight`, and `scover`.
+- Fit zero-inflated versions of each, assuming constant zero-inflation (`ziformula = ~1`).
+- Fit a hurdle model using both `truncated_poisson` and `truncated_nbinom2`. Assume a constant zero inflation.
+- Compare all models using AIC.
+
+
+2. Plot and interpret the two best models. Explain how parameters differ between a zero-inflated model and the model without zero-inflation. What do the zero-inflation model coefficients mean?   
+
+3. Assess model fit using diagnostic plots. Plot residuals against fitted values and each predictor.
+
+

@@ -1,0 +1,257 @@
+---
+title: "11 GEE and GLMM solutions"
+author: "Xanthe Walker"
+date: "2025-08-08"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(dplyr)
+library(ggplot2)
+library(lattice)
+library(glmmTMB)
+library(DHARMa)
+library(emmeans)
+library(geepack)    # GEE
+library(ggeffects)
+library(sjPlot)
+library(performance)
+```
+
+## Exercises
+
+For both exercises that follow you will use the Owls data set (Owls.csv). These data come from a study of vocal begging behavior in owl nestlings.
+
+Variables you’ll use:
+- NCalls: number of calls in 30 s before a parent’s arrival (response)
+
+- BroodSize: number of nestlings (use offset(log(BroodSize)))
+
+- SexParent: sex of visiting parent (factor)
+
+- FoodTreatment: “Deprived” vs “Satiated”
+
+- ArrivalTime: time within the night (numeric/continuous)
+
+- Nest: nest ID (cluster)
+
+- NestNight: create this: grouping factor for “same nest, same night”, e.g. Nest.Dep vs Nest.Sat
+
+```{r}
+# Load data
+Owls <- read.csv("../../Data files/Owls.csv")
+
+# Create variables used in the analysis
+Owls$NCalls     <- Owls$SiblingNegotiation
+Owls$LBroodSize <- log(Owls$BroodSize)
+Owls$NestNight  <- factor(ifelse(Owls$FoodTreatment == "Deprived",
+                                 paste(Owls$Nest, ".Dep", sep=""),
+                                 paste(Owls$Nest, ".Sat", sep="")))
+```
+
+
+## 1. GEE (population-averaged)
+
+1. Plot the data. Make a quick visualization of NCalls vs ArrivalTime and a box/violin plot by FoodTreatment. Briefly describe patterns.
+
+```{r}
+ggplot(Owls, aes(ArrivalTime, NCalls, color = FoodTreatment)) +
+  geom_point(alpha = 0.5) + geom_smooth(method = "lm") +
+  theme_bw()
+
+ggplot(Owls, aes(FoodTreatment, NCalls, fill = FoodTreatment)) +
+  geom_violin(trim = TRUE, alpha = 0.4) + geom_boxplot(width = 0.2, outlier.shape = NA) +
+  theme_bw()
+
+```
+
+The number of calls is genreally lower with statition, and the number of call decreases with arrival time for both treatments. 
+
+2. Start with a Poisson GLM. Fit NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime (family = Poisson). Comment on overdispersion using a dispersion statistic or residual plot.
+
+```{r}
+glm_p <- glm(NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime,
+             family = poisson, data = Owls)
+# simple dispersion stat
+check_overdispersion(glm_p)
+plot(simulateResiduals(glm_p))
+```
+
+Overdispersion is detected. 
+
+3. Refit with quasipoisson. Test whether each interaction is needed and simplify the model. Report the final formula.
+
+```{r}
+glm_q <- glm(NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime,
+             family = quasipoisson, data = Owls)
+drop1(glm_q, test = "F")
+
+glm_q2 <- glm(NCalls ~ offset(LBroodSize) + FoodTreatment + ArrivalTime,
+              family = quasipoisson, data = Owls)
+drop1(glm_q2, test = "F")
+summary(glm_q2)
+```
+
+4.Fit GEE with cluster id = Nest and correlation = "exchangeable". What is the estimated within-nest correlation? Is it plausible? Ignore the warnings. 
+
+```{r}
+gee_ex <- geeglm(NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime,
+                 id = Nest, family = poisson, corstr = "exchangeable", data = Owls)
+summary(gee_ex)  # working correlation estimate
+```
+
+The estimated correlation among observations within a nest is -0.00167	which is rather small. This indicates that this correlation structure is not sufficient.
+
+
+5. Try AR(1). Fit GEE with cluster id = NestNight and corstr = "ar1". Compare parameter estimates and SEs to the exchangeable model. Which feels more biologically reasonable here?
+
+```{r}
+gee_ar1 <- geeglm(NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime,
+                  id = NestNight, family = poisson, corstr = "ar1", data = Owls)
+summary(gee_ar1)
+```
+
+The AR1 model seems more biologically feasible. 
+
+6. Compare correlation structures with QIC. Use QIC to compare (a) exchangeable vs (b) AR(1). Which wins? Briefly justify.
+
+```{r}
+# same fixed structure in both gees for fair QIC
+QIC(gee_ar1, gee_ex)
+```
+
+The AR1 model has a lower QIC.
+
+7. Starting from the AR(1) model, test the two interactions (Wald tests via anova.geeglm). Reduce to a main-effects model if justified.
+
+```{r}
+gee_ar1_A <- geeglm(NCalls ~ offset(LBroodSize) + SexParent + FoodTreatment + SexParent*ArrivalTime,
+                    id = NestNight, family = poisson, corstr = "ar1", data = Owls)
+
+gee_ar1_B <- geeglm(NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent + ArrivalTime,
+                    id = NestNight, family = poisson, corstr = "ar1", data = Owls)
+
+anova(gee_ar1, gee_ar1_A)  # Wald test for dropping SexParent:FoodTreatment
+anova(gee_ar1, gee_ar1_B)  # Wald test for dropping SexParent:ArrivalTime
+
+gee_final <- geeglm(NCalls ~ offset(LBroodSize) + FoodTreatment + ArrivalTime,
+                    id = NestNight, family = poisson, corstr = "ar1", data = Owls)
+```
+
+
+8. Interpretation. From your final GEE: interpret the effect of FoodTreatment and ArrivalTime on NCalls. Plot the predicted relationships.
+
+```{r}
+exp(coef(gee_final))  # FoodTreatmentSatiated and ArrivalTime
+summary(gee_final)
+tab_model(gee_final)
+
+
+ggpredict(gee_final, terms = "FoodTreatment") %>%
+  plot(show_data = FALSE) +
+  labs(title = "Predicted Calls by Food Treatment",
+       y = "Predicted Number of Calls")
+
+# Plot predicted relationship with ArrivalTime
+plot(ggpredict(gee_final, terms = c("ArrivalTime")), show_data = TRUE) +
+  labs(title = "Predicted Calls over Arrival Time",
+       y = "Predicted Number of Calls")
+
+```
+
+The correlation of the calls between two sequential arrivals is 0.517, which is relatively high. The overdispersion is 6.6, which is similar to that of the quasi-Poisson GLM. The estimated regression parameters are similar to those of the quasi-Poisson GLM, but the p-values are considerably larger (at least for the slopes). However, the biological conclusions are the same; there is a food treatment effect (lower number of calls from food satiated observations) and later the night, the less calls.
+
+
+
+### 2. GLMM (subject-specific)
+
+1. Fit a random-intercept GLMM with NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime + (1|NestNight)
+(family = Poisson). Use DHARMa to check residuals; comment on fit.
+
+```{r}
+m_pois <- glmmTMB(
+  NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime +
+    (1 | NestNight),
+  family = poisson, data = Owls
+)
+summary(m_pois)
+
+set.seed(1)
+plot(simulateResiduals(m_pois))
+```
+
+
+2. Negative binomial GLMM. Refit with family = nbinom2. Compare AIC and DHARMa plots to the Poisson GLMM.
+
+```{r}
+m_nb <- glmmTMB(
+  NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime +
+    (1 | NestNight),
+  family = nbinom2, data = Owls
+)
+AIC(m_pois, m_nb)
+
+set.seed(1)
+res_nb <- simulateResiduals(m_nb)
+plot(res_nb)
+testZeroInflation(res_nb)
+```
+
+Although the nb is better fit thatn the poisson, we still need to accoutnn for zero-inflation. 
+
+3. Zero-inflation check. Use DHARMa’s zero-inflation test on your NB model. If indicated, add a constant zero-inflation term (ziformula = ~ 1). Does AIC improve?
+
+```{r}
+m_nb_zi<- glmmTMB(
+  NCalls ~ offset(LBroodSize) + SexParent*FoodTreatment + SexParent*ArrivalTime  +
+    (1 | NestNight),
+  ziformula = ~ 1, family = nbinom2, data = Owls
+)
+
+set.seed(1)
+plot(simulateResiduals(m_nb_zi))
+```
+
+
+4. Model reduction. Use drop1() (LRT/AIC) to remove non-significant interactions and then non-significant main effects (one at a time). State your final model.
+
+```{r}
+drop1(m_nb_zi)  # interaction drops suggested
+
+m_nb_zi_red1 <- glmmTMB(
+  NCalls ~ offset(LBroodSize) + SexParent + FoodTreatment + ArrivalTime +
+    (1 | NestNight),
+  ziformula = ~ 1, family = nbinom2, data = Owls
+)
+drop1(m_nb_zi_red1) # drop sexparent
+
+m_nb_zi_final <- glmmTMB(
+  NCalls ~ offset(LBroodSize) + FoodTreatment + ArrivalTime +
+    (1 | NestNight),
+  ziformula = ~ 1, family = nbinom2, data = Owls
+)
+
+plot(simulateResiduals(m_nb_zi_final))
+```
+
+5. Interpretation. Report IRRs and percent changes for FoodTreatment and ArrivalTime from your final GLMM. Plot final model reults.
+
+```{r}
+exp(fixef(m_nb_zi_final)$cond)  # IRRs for count part
+# Percent change = (IRR - 1) * 100
+summary(m_nb_zi_final)
+tab_model(m_nb_zi_final)
+
+plot(ggpredict(m_nb_zi_final, terms = "FoodTreatment"))
+plot(ggpredict(m_nb_zi_final, terms = "ArrivalTime"), show_data = TRUE)
+```
+
+
+6. Compare GEE vs GLMM. Do the biological conclusions match? Briefly explain the difference between marginal (GEE) and conditional (GLMM) effects.  
+
+- Both GEE and GLMM find: fewer calls when Satiated; fewer calls later in the night.
+
+- GEE estimates are marginal (population-averaged); GLMM are conditional (site-specific).
+
+- Zero-inflation can matter; here a constant inflation term often improves DHARMa checks and AIC.

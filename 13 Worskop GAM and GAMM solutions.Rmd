@@ -1,0 +1,330 @@
+---
+title: "GAM and GAMM Solutions"
+author: "Xanthe Walker"
+date: "2024-11-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## EXERCISES
+
+### Exercise 1. Fit a gam with a binomial distribution 
+
+Cabanellas-Reboredo et al. (2019) studied the spread of a disease in a large bivalve (Pinna nobilis) in the Mediterranean caused by a protozoan endoparasite. They collated observations of dead or unwell bivalves from many sites using information from scientific surveys and citizen science contributions. They only used observations from sites that their dispersal models indicated the disease could have spread to. They focused on relating the presence of the disease at a site to salinity and temperature.
+Here is a picture of Pinna nobilis for your reference.
+
+The original paper is: 
+Cabanellas-Reboredo, M., et al. (2019). Tracking a mass mortality outbreak of pen shell *Pinna nobilis* populations: A collaborative effort of scientists and citizens. *Scientific Reports*, 9, 13355.
+
+1. First, load the required packages (mgcv, gratia, statmod, lmtest, car, performance)
+
+```{r include=FALSE, results='hide'}
+library(mgcv)
+library(gratia)
+library(performance)
+library(lmtest)
+library(car)
+library(ggplot2)
+```
+
+2. Import the cabanellas data file (cabanellas.csv)
+
+```{r}
+cabanellas <- read.csv("../../Data files/cabanellas.csv")
+head(cabanellas)
+```
+
+```{r }
+str(cabanellas) 
+```
+
+#### Fit logistic GLM
+
+3. Do simple plots of the response parasite against the continuous predictors of stemp and ssal
+
+```{r }
+plot(parasite~stemp, data=cabanellas)
+plot(parasite~ssal, data=cabanellas)
+```
+
+4. Check boxplots for continuous predictors
+
+```{r }
+boxplot(cabanellas$stemp~cabanellas$parasite)
+boxplot(cabanellas$ssal~cabanellas$parasite)
+```
+
+### Fit full glm with a binomial distribution 
+
+```{r }
+cabanellas.glm <- glm(parasite ~ stemp+ssal,data=cabanellas,family=binomial)
+summary(cabanellas.glm)
+AIC(cabanellas.glm)
+```
+
+5. Do LR test for each predictor
+
+First salinity
+
+```{r }
+cabanellas1.glm <- glm(parasite ~ stemp,data=cabanellas,family=binomial)
+lrtest(cabanellas.glm, cabanellas1.glm)
+```
+
+now temp
+
+```{r }
+cabanellas2.glm <- glm(parasite ~ ssal,data=cabanellas,family=binomial)
+lrtest(cabanellas.glm, cabanellas2.glm)
+```
+
+6. Check model assumptions
+
+Check quantile residuals
+
+```{r error=TRUE}
+qcabanellas <- qresid(cabanellas.glm)
+qcabanellas
+plot(qcabanellas~cabanellas.glm$fitted.values)
+```
+
+Check deviance residuals
+
+```{r }
+residualPlots(cabanellas.glm, type="deviance")
+```
+
+Check for overdispersion
+
+```{r }
+c(deviance(cabanellas.glm), df.residual(cabanellas.glm))
+```
+
+-   underdispersion if anything
+
+Check collinearity
+
+```{r }
+vif(lm(parasite ~ stemp+ssal,data=cabanellas))
+cor(cabanellas$stemp,cabanellas$ssal)
+```
+
+
+7. Plot predicted values
+
+```{r }
+plot(cabanellas.glm$fitted.values~cabanellas$stemp)
+plot(cabanellas.glm$fitted.values~cabanellas$ssal)
+```
+
+#### Fit GAM with thin plate regression spline
+
+```{r }
+cabanellas1.gam <- gam(parasite ~ s(stemp)+s(ssal),data=cabanellas,family=binomial(link=logit))
+summary(cabanellas1.gam)
+AIC(cabanellas1.gam)
+```
+
+Check diagnostics although residuals difficult to interpret with binary data
+
+(quantile residuals not available in mcgv) edf not too close to k although index is \< 1
+
+```{r }
+gam.check(cabanellas1.gam, type="deviance")
+```
+
+qq-plot looks OK
+
+```{r }
+appraise(cabanellas1.gam, type="deviance")
+```
+
+Plot smoother
+
+```{r }
+plot(cabanellas1.gam, resid=TRUE, shade=TRUE, cex=0.5, pch=1)
+```
+
+
+#### Fit gam with cubic regression spline
+
+```{r }
+cabanellas2.gam <- gam(parasite ~ s(stemp, bs="cr")+s(ssal, bs="cr"),data=cabanellas,family=binomial(link=logit))
+summary(cabanellas2.gam)
+AIC(cabanellas2.gam)
+```
+
+Check diagnostics although residuals difficult to interpret with binary data (quantile residuals not available in mcgv)
+
+```{r }
+gam.check(cabanellas2.gam, type="deviance")
+appraise(cabanellas2.gam, type="deviance")
+```
+
+Plot smoother
+
+```{r }
+plot(cabanellas2.gam, resid=TRUE, shade=TRUE, cex=0.5, pch=1)
+draw(cabanellas2.gam, select=c(1,2), residuals=TRUE, ci_level=0.95,rug=TRUE)
+```
+
+
+
+### Exercise 2. cyclical data and temporal autocorrelation
+
+Let’s use a time series of climate data, with monthly measurements, to find a temporal trend in yearly temperature. We’ll use the Nottingham temperature time series for this, which is included in R: data(nottem)
+
+1. Begin by plotting the monthly temperature fluctuations for every year in the nottem dataset. 
+
+```{r}
+# the number of years of data (20 years)
+n_years <- length(nottem)/12
+
+# categorical variable coding for the 12 months of the
+# year, for every year sampled (so, a sequence 1 to 12
+# repeated for 20 years).
+nottem_month <- rep(1:12, times = n_years)
+
+# the year corresponding to each month in nottem_month
+nottem_year <- rep(1920:(1920 + n_years - 1), each = 12)
+
+# Plot the time series
+qplot(x = nottem_month, y = nottem, colour = factor(nottem_year),
+    geom = "line") + theme_bw()
+```
+
+2. Model both the cyclic change of temperature across months and the non-linear trend through years, using a cyclical cubic spline, or cc, for the month variable and a regular smooth for the year variable. Explain the summary and plot the model. 
+
+```{r}
+year_gam <- gam(nottem ~ s(nottem_year) + s(nottem_month, bs = "cc"), method = "REML")
+summary(year_gam)$s.table
+
+
+plot(year_gam, page = 1, scale = 0)
+```
+
+There is about 1-1.5 degree rise in temperature over the period (Panel 1), but within a given year there is about 20 degrees variation in temperature, on average (Panel 2). The actual data vary around these values, and this is the unexplained variance.
+
+Here we can see one of the very interesting bonuses of using GAMs. We can either plot the response surface (fitted values) or the terms (contribution of each covariate) as shown here. You can imagine these as plots of the changing regression coefficients, and how their contribution (or effect size) varies over time. In the first plot, we see that positive contributions of temperature occurred post-1930.
+
+
+3. Test them model for correlated errors using the (partial) autocorrelation function. Remember that the autocorrelation function (ACF) evaluates the cross correlation of a time series with itself at different time lags (i.e. similarity between observations at increasingly large time lags).In contrast, the partial autocorrelation function (PACF) gives the partial correlation of a time series with its own lagged values, after controlling for the values of the time series at all shorter lags.
+
+The ACF and pACF plots are thus used to identify the time steps needed before observations are no longer autocorrelated.
+
+```{r}
+par(mfrow = c(1, 2))
+acf(resid(year_gam), lag.max = 36, main = "ACF")
+pacf(resid(year_gam), lag.max = 36, main = "pACF")
+```
+
+4. The ACF plot of our model residuals suggests a significant lag of 1, and perhaps a lag of 2. Therefore, a low-order AR model is likely needed. Add AR structures to the Nottingham temperature model. Make one with an AR(1) (correlation at 1 time step) and one with an AR(2) (correlation at two times steps), and compare models using AIC to find a the best-fit model.
+
+```{r}
+df <- data.frame(nottem, nottem_year, nottem_month)
+
+year_gam <- gamm(nottem ~ s(nottem_year) + s(nottem_month, bs = "cc"),
+    data = df)
+
+year_gam_AR1 <- gamm(nottem ~ s(nottem_year) + s(nottem_month,
+    bs = "cc"), correlation = corARMA(form = ~1 | nottem_year,
+    p = 1), data = df)
+
+year_gam_AR2 <- gamm(nottem ~ s(nottem_year) + s(nottem_month,
+    bs = "cc"), correlation = corARMA(form = ~1 | nottem_year,
+    p = 2), data = df)
+```
+
+5. Determine which model performs best. 
+```{r}
+AIC(year_gam$lme, year_gam_AR1$lme, year_gam_AR2$lme)
+```
+
+The AR(1) provides a significant increase in fit over the naive model (year_gam), but there is very little improvement in moving to the AR(2). So, it is best to include only the AR(1) structure in our model.
+
+
+## Exercise 3 GAMM of corn yield
+
+For this example we are going to use the dataset lasrosas.corn, which has more that 3400 observations of corn yield in a field in Argentina, plus several explanatory variables both factorial (or categorical) and continuous. We will model yield, as a function of the explanatory variables: topo (topographic factor), bv (brightness value, which is a proxy for low organic matter content). nitro (soil nitrogen content) and nf (factorial nitrogen levels). In addition we have year. 
+
+1. Read in the file and examine the structure of the data. Transform the variable year from numeric to factorial. 
+
+```{r}
+dat=read.csv(file="../../Data files/lasrosas.corn.csv") 
+str(dat)
+dat$year = as.factor(paste(dat$year)) 
+```
+2. Fit a linear mixed effect model with year as a random effect and predictor variables of nitro, nf, topo, and bv. 
+```{r}
+LME = lme(yield ~ nitro + nf + topo + bv, data=dat, random=~1|year) 
+plot(LME)
+```
+3. Fit a gamm with nitro, nf, and topo as predictor variables, year as a random intercept, and a smoother for bv.
+
+```{r}
+m1<- mgcv::gam(yield ~ nitro + nf + topo + s(bv) +
+                      s(year, bs = 're'),
+                      data = dat, method = 'REML')
+
+summary(m1)
+```
+4. Fit a gamm with a random slope for the predictor nitro for each year, a random intercept of year, and a smoother for bv. 
+
+```{r}
+m3<- mgcv::gam(yield ~ nitro + nf + topo + s(bv) +
+                      s(year, nitro, bs="re")+
+                      s(year, bs="re"),
+                      data = dat, method = 'REML')
+
+summary(m3)
+```
+
+5. Fit a gamm with nitro, nf, and topo as predictors, use a global smoother for bv plus year-level smoothers that have the same wiggliness (model GS)
+
+```{r}
+m4<- mgcv::gam(yield ~ nitro + nf + topo + s(bv) +
+                      s(bv, year, bs = 'fs', m=2),
+                      data = dat, method = 'REML')
+
+summary(m4)
+```
+6. Fit a gamm with nitro, nf, and topo as predictors, use a global smoother for bv plus year-level smoothers that have different wiggliness (model GI)
+
+```{r}
+m5<- mgcv::gam(yield ~ nitro + nf + topo + s(bv) +
+                      s(bv, year, bs = 'fs', m=2)+
+                      s(year, bs='re'),
+                      data = dat, method = 'REML')
+summary(m5)
+```
+
+7. Use AIC to determine the best model
+
+```{r}
+AIC (m1,m3, m4, m5)
+```
+8. Choose the best model and examine the model fit using gam.check
+
+```{r}
+gam.check(m1)
+```
+
+9. Explain the model results and use plot_smooth from the itsadug package to plot model results. 
+ 
+```{r}
+library(itsadug)
+summary(m1)
+plot(m1)
+plot_smooth(m1, view = "bv", rm.ranef = TRUE)
+
+plot_smooth(m1, view = "bv", rm.ranef = FALSE,
+            cond = list(year="1999"),
+            main = "... + s(fac)", col = 'orange')
+
+plot_smooth(m1, view = "bv", rm.ranef = FALSE,
+            cond = list(year="2001"),
+            col = 'turquoise')
+```

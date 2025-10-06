@@ -1,0 +1,387 @@
+---
+layout: topic
+title: "05 Workshop Mixed-effects models - Solutions"
+author: "Xanthe Walker"
+date: "2025-08-05"
+output:
+  html_document: default
+---
+
+```{r setup, include=TRUE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+```{r warning=FALSE, message=FALSE, include=FALSE}
+library(visreg) 
+library(nlme) # For GLS, and models that allow for within individual correlation
+library(lme4) # For generalized linear mixed effects models 
+library(ggplot2) # For plotting
+library(dplyr) # for data wrangling 
+library(performance) # for model checking
+library(tidyr)
+options(width=150)
+```
+
+# Exercise 1. Bear movement
+
+Mark Ditmer, a former post-doc at the University of Minnesota, along with collaborators at the UMN and MN DNR, used a combination of GPS collars and heart rate monitors to explore relationships between movement and heart rates of black bears in Minnesota. For this exercise, you will explore the bearmove data set. This data set consists of observations from 9 different ‘bear-years’ (unique combinations of bears and years). The goal will be to characterize how log(movement rate) and Season influence log(heart rate). We will fit models that include Season, log(movement rate), and the interaction between log(movement rate) and Season as predictor variables.
+
+##### 1. Read in the data and create a centered and scaled version of `log.move` and name this variable `log.move.sc`. 
+
+```{r }
+bearmove=read.csv(file="../../Data files/bearmove.csv")
+  bearmove <- bearmove %>% mutate(log.move.sc = scale(log.move))
+```
+
+##### 2. For illustrative purposes, visualize the relationship between log(movement) and log(heart rate) accounting for season and BearIDYear. 
+
+```{r bearPlot, fig.width=12, fig.height=10, warning=FALSE, message=FALSE}
+ggplot(bearmove, aes(x = log.move.sc, y = log(hr), colour = Season))+
+  geom_point() + geom_smooth(method = "lm") + 
+  facet_wrap( ~ BearIDYear, ncol = 3)
+```
+
+##### 3. Ignore the repeated measures aspect of the data and fit a linear model using lm. Interpret the coefficients. 
+```{r }
+lm.pool <- lm(log(hr) ~ log.move.sc*Season, data = bearmove)
+summary(lm.pool)
+```
+
+Interpret the coefficients here:
+
+- intercept = expected log(heart rate) in the Fall when `log.move.sc` = 0 
+- `log.move.sc` = gives the expected change in log(heart rate) per unit change in (the scaled and centered) log(movement rate) during the Fall.  Because, we scaled log(movement rate) by diving by its sd, we can interpret this as the change in log(heart rate) per change of 1 sd of log(movement rate).
+- `SeasonSpring` = difference in log(heart rate) between Spring and Fall, when `log.move.sc` = 0 (when log.move is at its mean)
+- `SeasonSummer` = difference in log(heart rate) between Summer and Fall, when `log.move.sc` = 0 (when log.move is at its mean)
+- `log.move:SeasonSpring` = difference in slope (Spring versus Fall) -> 0.143660 + (-0.066957) gives the change in log(heart rate) per unit change in `log.move.sc` in the Spring. 
+- `log.move:SeasonSummer` = difference in slope (Summer versus Fall) -> 0.143660 + (-0.079575) gives the change in log(heart rate) per unit change in` `log.move.sc` in the Summer. 
+ 
+##### 4. Fit a Random intercept model with BearIDYear as a random intercept. Explain what fitting a random intercept accounts for. Does the random intercept model improve the fit compared to the random intercept model? 
+
+```{r }
+lmer.ri <-lmer(log(hr) ~ log.move.sc * Season + (1 | BearIDYear), data = bearmove)
+summary(lmer.ri)
+
+anova(lmer.ri, lm.pool)
+```
+Note this model assumes:
+
+- all bears have the same slopes (relating `log.move.sc` to log(hr)) in each season
+- each bear has its own intercept (mean log(hr) in the Fall when `log.move.sc` =0), BUT
+the differences in intercept (Spring vs. Fall) and (Summer vs. Fall) are the same
+for all bears.  
+
+##### 5. Fit a random coefficients model to the data using lmer(log(hr) ~ log.move.sc*Season + (log.move.sc*Season|BearIDYear), data= ).
+
+This model assumes all parameters are random (since all predictors vary within a cluster) and is thus, the "maximal model" that one could potentially fit. Note: if you try to fit this model using log.move rather than log.move.sc, lmer will fail to converge (centering and scaling can be really important when fitting random coefficient models!).
+
+```{r }
+lmer.rc <- lmer(log(hr) ~ log.move.sc * Season + (log.move.sc * Season | BearIDYear),
+       data = bearmove)
+summary(lmer.rc)
+```
+
+##### 6. Which is the best model - random intercept or random coefficients? 
+```{r }
+anova(lmer.rc, lmer.ri)
+```
+
+The random coefficients model is a better fit. However, the model was singular. This means the model is way to complex for these data, given that we only have a total of 9 clusters (i.e., bear-years)!
+
+##### 7. What other random effects models could you fit that might account for the clustering of the data better than a random intercept model but not be as complex as the random coefficients model? 
+
+
+Random coefficient model number 2: this model assumes:
+
+- intercepts and slopes (for log movement) vary by `BearYearID` and `Season`
+
+```{r }
+lmer.rc2 <- lmer(log(hr) ~ log.move.sc * Season + (log.move.sc | BearIDYear:Season),
+       data = bearmove)
+summary(lmer.rc2)
+```
+
+
+# Exercise 2. Canopy
+
+The dataset contains measurements of leaf narea (nitrogen concentration in grams per square metre), and distance from the top of the tree (dfromtop) on 35 trees of two species. We want to know whether narea decreases with dfromtop, as expected, and whether this decrease in narea with distance from top differs by species.
+
+
+##### 1. Read in the data file 'prefdata.csv`. 
+
+```{r }
+pref=read.csv("../../Data files/prefdata.csv") 
+```
+
+##### 2. For illustrative purposes, lets explore the relationship between dfromtop and LMA rate).
+
+```{r pref plot, fig.width=12, fig.height=10, warning=FALSE, message=FALSE}
+ggplot(pref, aes(x = dfromtop, y = narea, colour = species))+
+  geom_point() + geom_smooth(method = "lm") +theme_classic()
+```
+
+##### 3. Fit a mixed-effects model testing the fixed effects of species and dfromtop and their interaction on narea (nitrogen concentration in grams per square meter) with a random intercept for each individual.
+
+I fit these models with lme4 - you could also use nlme
+```{r}
+lmer1 <- lmer(narea ~ species + dfromtop + species:dfromtop + (1|ID), data=pref)
+```
+
+##### 4. Evaluate whether the model fit is improved when including a random slope for each individual. 
+```{r}
+lmer2 <- lmer(narea ~ species + dfromtop + species:dfromtop + (dfromtop|ID), data=pref)
+anova(lmer1, lmer2)
+
+```
+
+##### 5. Evaluate the significance of the fixed effects and their interaction. Is the interaction significant? 
+
+```{r}
+#option 1
+car::Anova(lmer1, test='F')
+
+#option2 - the better option!
+lmer3 <- lmer(narea ~ species + dfromtop + species+dfromtop + (1|ID), data=pref)
+anova(lmer1, lmer3)
+```
+
+##### 6. Generate diagnostic plots for the output of the previous analysis to evaluate whether assumptions of normality and heteroscedasticity are violated. Do you trust the model results? 
+
+```{r, fig.height=12, fig.width=12 }
+check_model(lmer1)
+```
+
+##### 7. Use summary and interpret the coefficients 
+
+```{r }
+summary(lmer1)
+```
+
+Interpret the coefficients here:
+
+##### 8. Use the emmeans package and emtrends to interpret the interaction and extract the slope for each species. Complete a pairwise comparison of the slopes - are they different?
+
+```{r}
+library(emmeans)
+ef.lmer1=emtrends(lmer1, var="dfromtop", by='species')
+summary(ef.lmer1)
+
+pairs(ef.lmer1)
+```
+##### 9. Visualize the final results.
+
+```{r}
+#option 1
+visreg(lmer1, xvar='dfromtop', by='species', overlay=T)
+
+#option 2
+library(ggeffects)
+result <- ggpredict(lmer1, c("dfromtop", "species"))
+plot(result, rawdata = T)
+
+#option 3
+result=as.data.frame(result)
+
+g=ggplot()+geom_point(data=pref, aes(x=dfromtop, y=narea, color=species))+geom_line(data=result, aes(y=predicted, x=x, color=group))
+g=g+geom_ribbon(data=result, aes(ymax=conf.high, ymin=conf.low, x=x, fill=group), alpha=0.2)+theme_classic()+scale_color_brewer(palette="Set1") +scale_fill_brewer(palette="Set1")
+g
+```
+
+# Exercise 3. Telomere length in birds
+
+The length of telomeres^[A telomere is a region of repetitive DNA sequences at the end of a chromosome.] decreases as individuals get older and this shortening has been associated with aging.  Consider the `birdmalariaTL`data set. These data are associated with the following paper: 
+
+Asghar, M., Hasselquist, D., Hansson, B., Zehtindjiev, P., Westerdahl, H., & Bensch, S. (2015). Hidden costs of infection: chronic malaria accelerates telomere degradation and senescence in wild birds. Science, 347(6220), 436-438.
+
+The data set contains the following variables:
+
+- `LFS` = lifetime reproductive success (number of offspring produced)
+- `Sex` of bird (0 if male and 1 if female)
+- `year` = year of birth
+- `Age` = age of the bird at the time of the observation
+- `infected` = infected status (0 = uninfected thoughout life, 1 = infected at 1 year of life and remained infected throughout life)
+- `TL` = telomere length
+
+##### 1. Read in the data set birdmalariaTL
+
+```{r}
+birdmalariaTL=read.csv(file="../../Data files/birdmalariaTL.csv")
+```
+
+##### 2. Fit a random intercept model to test whether the rate of decrease in telomere length differs between infected and non-infected birds after adjusting for any differences due to the sex and birth year of the individual. Using the `summary` function, inspect the estimated parameters and make a conclusion based on this information. You might consider confidence intervals for model parameters or formal hypothesis tests (e.g., provided by the `lmerTest` package).
+
+Hint: the model should inlclude the response variable of telomere length, predictor variables of sex, year, age, infected, and age*infected interaction, and a ranodm intercept of individual. 
+
+```{r}
+mod1 <- lmer(TL ~ Sex + year + Age + infected + Age:infected + (1|Ind), data=birdmalariaTL)
+summary(mod1)
+```
+
+The key parameter of interest here is the coefficient associated with Age:infected.  We see that this coefficient is negative, implying that the rate of telomere decrease is higher in infected individuals (suggesting that they age faster than non-infected individuals). The p-value is also very small suggesting that we have evidence that this coefficient is non-zero.  Let's get a confidence interval for the difference in slope:
+
+```{r}
+(CImod1 <- confint(mod1, parm = "Age:infected"))
+```
+We are 95% confident that the difference in slope (associated with `Age`) for infected versus non-infected individuals is  between -0.062 and -0.135.
+
+##### 3. It is not ideal to use random intercept (only) models when estimating effects of predictors that vary within an individual. Let's consider the different predictors in the model. The variables `Sex`, `infected`, and `year` take on a single value for each individual. Therefore, they are not candidates for including random slopes.  The variable `Age`, however, takes on multiple values for each individual. Let's fit a random intercept and slope model that allows the rate of decrease in telomere length as individuals age to vary across individuals. 
+
+```{r}
+mod2 <- lmer(TL ~ Sex + year + Age + infected + infected:Age +  (Age |Ind), data=birdmalariaTL)
+summary(mod2)
+```
+
+##### 4. Compare the two models in terms of:
+
+a. Estimates of the  `Age` and `Age:infected` coefficients.
+b. Confidence intervals for the coefficients.
+
+Comment on any differences. Are they what you would expect?
+
+```{r}
+library(sjPlot)
+tab_model(mod1, mod2, show.df=TRUE)
+```
+
+We see that the estimates do not change that much between the two models. 
+
+We see that the confidence intervals are also wider for the random intercept and slope model. This result demonstrates that models that only contain random intercepts (but not slopes) will often produce SEs that are overly optimistic for predictors that are not constant within a cluster.
+
+##### 5. Compare the models from steps 1 and 2 using AIC and a likelihood ratio test.  Which model do you prefer and why?  
+
+Let's compare the models using AIC.
+
+```{r}
+AIC(mod1, mod2)
+```
+
+The random intercept and slope model has the lower AIC, so would generally be preferred based on this comparison.
+
+We can also conduct a formal hypothesis test for whether the variance component quantifying among-individual variability in the effect of `Age` is non-zero ($H_A$; versus a null hypothesis that it is 0).  For this, we will use the `PBmodcomp` function in the `pbkrtest` package:
+
+```{r}
+#lrsimtest <- PBmodcomp(mod2, mod1, nsim = 500)
+#summary(lrsimtest)
+anova(mod1, mod2)
+```
+
+
+The tests here also suggest that the random intercept and slope model is more appropriate for these data. The random intercept and slope model is also preferred given concerns regarding overoptimistic conclusions from random intercept only models when predictors vary within a cluster.
+
+
+##### 6.  Use the `check_model` function to evaluate whether the model assumptions are reasonably met. Be sure to highlight any potential issues.
+
+
+```{r fig.height = 12, fig.width = 8, out.width = "80%"}
+check_model(mod2)
+```
+
+Although the plots do not look too terrible, there are a few outliers that show up in the QQ-plot of the within-individual residuals (third row, left panel).  It also appears that the model is underpredicting the telomere length associated with the largest fitted values (top row, left panel); these observations likely correspond to measurements at Age 0 since telomere length decreases as individuals age. The variabiltiy in the residuals also appears to increase with the fitted values, likely because of the poor fit to the observations with the largest telomere valeus. The distribution of the random effects (bottom panel) look close to normal, though here again there are a few large intercetps and small slopes that appear to be outliers. 
+ 
+##### 7. Use the model from step 2 to predict the expected telomere length for an infected female, born in 1991, that is 4 years old.
+
+```{r}
+xmat<-c(1, 1, 1991, 4, 1, 4)
+xmat%*%fixef(mod2)
+```
+
+Or, using the predict function:
+
+```{r}
+newdat <- data.frame(Age = 4, infected = 1, year = 1991, Sex = 1)
+predict(mod2, newdata = newdat, re.form = ~0)
+```
+
+
+# Exercise 4. Telomeres 2.0
+
+The authors were interested in whether chronic infection might impact the fitness of wild great reed warblers. The data set contains the following variables:
+
+- `ID` = individual bird (offspring) identity at birth
+- `brood` = unique brood identifier
+- `broodyear` = year of birth
+- `Sex` = Sex of the bird (0 if male, 1 if female)
+- `offBTL` = Offspring ealy-life telomere length (at 9 day age)
+- `mmal` = Mother malaria status at the time of breeding  (1 if infected, 0 otherwise)
+- `mage` = Mother age at the time of breeding
+- `dam` = Unique identifier for each mother
+- `Sire` = Unique identifier for each father
+- `fmal` = Father malaria status at the time of breeding (1 if infected, 0 otherwise)
+- `fage` = Father age at time of breeding
+
+
+The authors state that they fit a linear mixed effect model with early-life telomere length of individual offspring  [`OffBTL`] as the dependent variable, mother’s ID (`dam`) and brood ID (`brood`) as random factors, and brood year (`broodyear`), offspring sex (`Sex`), mother’s age (`mage`), mother’s malaria status (`mmal`) and the interaction mother’s age × mother’s malaria status (`mage:mmal`) as fixed factors.
+
+##### 1. Import and examine the dataset birdmalaria0:
+
+```{r}
+birdmalariaO=read.csv(file="../../Data files/birdmalaria0.csv")
+```
+
+
+##### 2. Fit the model using `lmer` and match the parameters in the equations to the estimates in the R output created using the `summary` function.
+
+```{r warning = FALSE, message = FALSE}
+library(lme4)
+lmerO <-lmer(OffBTL ~ Sex + broodyear + mage +  mmal + mmal:mage + (1 | dam) + (1|brood ), data= birdmalariaO)
+summary(lmerO)
+```
+
+##### 3. Use the `check_model` function to evaluate whether the model assumptions are reasonably met. Be sure to highlight any potential issues.
+
+
+```{r warning = FALSE, message = FALSE, fig.height = 12, fig.width = 8, out.width = "80%"}
+library(performance)
+check_model(lmerO)
+```
+
+There is no trend in the residual versus fitted value plot (top right) as we move from left to right, so the linearity assumption seems reasonable. There does, however, appear to be a slight increase in the variance of the residuals with the magnitude of the fitted values (in this plot and the Homogeneity of Variance plot).  There are also a few outliers that show up in the QQ-plot (3rd row left). Otherwise, the assumption that the random effects are Normally distributed seems reasonable based on the QQ-plots in the last row.  Overall, things don't look too bad, but it might be worth having a look at the few outliers to make sure that there are no issues with these observations. Ideally, it might also be nice to consider a model in which the errors, $\epsilon_{ijk}$, were allowed to increase with the mean.
+
+##### 4. Assess the significance of the fixed effects using log likelihood ratio tests of the full model against a reduced model. 
+
+```{r}
+lmer1 <-lmer(OffBTL ~ Sex + broodyear + mage +  mmal  + (1 | dam) + (1|brood ), data= birdmalariaO)
+anova (lmerO, lmer1)
+```
+The interaction is significant. 
+
+##### 5. Visualize the final model and interpret the results.
+
+```{r}
+summary(lmerO)
+#option 1
+library(ggeffects)
+interact.result <- ggpredict(lmerO, c("mage", "mmal"))
+plot(interact.result, rawdata = T)
+
+brood.result <- ggpredict(lmerO, c("broodyear"))
+plot(brood.result, rawdata = T)
+
+sex.result <- ggpredict(lmerO, c("Sex"))
+plot(sex.result, rawdata = T)
+
+
+
+#option 2
+
+interact.result=as.data.frame(interact.result)
+
+g=ggplot()+geom_point(data=birdmalariaO, aes(x=mage, y=OffBTL, color=as.factor(mmal)))+geom_line(data=interact.result, aes(y=predicted, x=x, color=as.factor(group)), size=1)
+g=g+geom_ribbon(data=interact.result, aes(ymax=conf.high, ymin=conf.low, x=x, fill=as.factor(group)), alpha=0.2)+theme_classic()+scale_fill_brewer(palette="Set1")+scale_color_brewer(palette="Set1")
+g
+
+brood.result=as.data.frame(brood.result)
+
+g=ggplot()+geom_point(data=birdmalariaO, aes(x=broodyear, y=OffBTL))+geom_line(data=brood.result, aes(y=predicted, x=x), size=1)
+g=g+geom_ribbon(data=brood.result, aes(ymax=conf.high, ymin=conf.low, x=x), alpha=0.2)+theme_classic()
+g
+
+
+sex.result=as.data.frame(sex.result)
+
+g=ggplot()+geom_jitter(data=birdmalariaO, aes(x=as.factor(Sex), y=OffBTL), height=0, width=0.2, alpha=0.3)+geom_point(data=sex.result, aes(y=predicted, x=as.factor(x)), size=1)
+g=g+geom_errorbar(data=sex.result, aes(ymax=conf.high, ymin=conf.low, x=as.factor(x)), size=1)+theme_classic()
+g
+```
+

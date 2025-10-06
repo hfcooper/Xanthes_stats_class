@@ -1,0 +1,226 @@
+---
+title: "GLM - Solutions"
+author: "Xanthe Walker"
+date: "2025-08-07"
+output:
+  html_document:
+---
+
+```{r setup, include=FALSE}
+library(ggplot2)
+library(MASS)
+library(performance)
+library(sjPlot)
+library(ggeffects)
+library(DHARMa)
+library(effects)
+library(ggpubr)
+library(car)
+```
+# Exercises
+
+## Butterfly color
+
+Mayekar et al (2017) studied some potential determinants of color (green vs brown) of a tropical butterfly species. A laboratory population was established, and newly hatched larvae were placed in a growth chamber set at either 60% or 85% relative humidity. Resulting pupae were recorded for colour, time to pupation, pupal weight and sex. 
+
+We will use their data to model green vs brown pupae against the two continuous predictors (time to pupation, pupal weight) and the one categorical predictor (sex). We will only use data from the low humidity treatment as brown pupae were very uncommon at high humidity.
+
+Mayekar, H. V. & Kodandaramaiah, U. (2017). Pupal colour plasticity in a tropical butterfly, *Mycalesis mineus* (Nymphalidae: Satyrinae). *PLoS One*, 12, e0171482.
+
+The paper is [here](https://doi.org/10.1371/journal.pone.0171482), and Figure 1 is an excellent image of the divergent colour phenotypes.
+
+#### 1. Import mayekar data file (mayekar.csv) and examine it. 
+
+```{r}
+mayekar <- read.csv(file="../../Data files/mayekar.csv")
+str(mayekar)
+```
+
+#### 2. Examine the levels of the 'rh; relative humidity' variable. Create subset of the low-humidity treatment (rh=low)
+
+```{r }
+#select rh = low
+mayekar1 <- subset(mayekar, rh=="low")
+```
+
+#### 3. Make simple plots for cont. predictors of timepup and weight
+
+```{r }
+plot(colnum~timepup, data=mayekar1)
+plot(colnum~weight, data=mayekar1)
+```
+
+#### 4. Fit full glm with 3 way-interaction.
+
+```{r }
+mayekar1.glm <- glm(colnum ~ timepup*weight*sex,data=mayekar1,family=binomial)
+summary(mayekar1.glm)
+```
+
+#### 5. Check for collinearity
+
+```{r }
+library(car)
+vif(lm(colnum ~ timepup*weight*sex, data=mayekar1))
+cor(mayekar1$timepup,mayekar1$weight)
+aov1 <-aov(timepup~sex, data=mayekar1)
+summary(aov1)
+aov2 <- aov(weight~sex, data=mayekar1)
+summary(aov2)
+```
+
+#### 6. Try centering continuous predictors to reduce collinearity
+
+```{r }
+mayekar1$ctimepup <- scale(mayekar1$timepup, center=TRUE, scale=FALSE)
+mayekar1$cweight <- scale(mayekar1$weight, center=TRUE, scale=FALSE)
+vif(lm(colnum ~ ctimepup*cweight*sex, data=mayekar1))
+```
+
+#### 7. Fit full model with centered predictors
+
+```{r }
+mayekar2.glm <- glm(colnum ~ ctimepup*cweight*sex,data=mayekar1,family=binomial)
+summary(mayekar2.glm)
+```
+
+#### 8. Determine if interactions are necessary and create a final reduced model. 
+
+```{r }
+drop1(mayekar2.glm)
+mayekar3.glm <- glm(colnum ~ ctimepup*cweight+sex*ctimepup+cweight*sex,data=mayekar1,family=binomial)
+drop1(mayekar3.glm)
+# drop all two way interactions
+mayekar4.glm <- glm(colnum ~ ctimepup+cweight+sex,data=mayekar1,family=binomial)
+drop1(mayekar4.glm)
+
+mayekar5.glm <- glm(colnum ~ timepup,data=mayekar1,family=binomial)
+summary(mayekar5.glm)
+```
+
+#### 9. Check assumptions for the final model. In other words, get and plot residuals - focus on deviance residuals plot. 
+
+```{r }
+#residuals(mayekar5.glm, type="deviance")
+residualPlots(mayekar5.glm, type="deviance")
+```
+
+#### 10. Get odds ratio with CI and interpret the results. 
+
+```{r }
+exp(coef(mayekar5.glm))
+exp(confint.default(mayekar5.glm))
+```
+Only time to pupation affect color, with green pupae more likley with longer pupation times (OR=1.24). 
+
+#### 11. Plot the final model fit
+
+```{r}
+library(ggeffects)
+plot(ggpredict(mayekar5.glm), rawdata = TRUE)
+```
+
+
+
+## Post-fire ecology of wiregrass
+
+
+Fill et al (2021) studied the effect of duff (leaf litter) on the post-fire ecology of wiregrass (*Aristida beyrichiana*) in a section of pine savanna. They sampled 99 plants in an area of 0.1 km^2^, recorded plant basal area and allocated each plant to one of three treatments: high duff, low duff, low duff with added pine cones. They then burnt the area and five months later, counted the number of culms on each plant. We will model numbers of culms per plant against basal area and duff treatment using each plant as the unit of analysis.
+
+The paper is [here](https://doi.org/10.1371/journal.pone.0247159) and Figure 1 has relevant photos.
+
+#### 1. Read and examine the data (fill.csv)
+
+```{r}
+
+fill=read.csv(file="../../Data files/fill.csv")
+str(fill)
+```
+
+#### 2. Check culm distribution with histogram
+
+```{r }
+plot(table(fill$culm))
+```
+
+#### 3. Make a boxplot of culm counts per treatment
+
+```{r }
+boxplot(culm~treatment, data=fill)
+```
+
+#### 4. Fit poisson glm with basalarea, treatment, and their interaction as predictors
+
+```{r }
+fill1.glm <- glm(culm~basalarea+treatment+basalarea*treatment, family=poisson, data=fill)
+summary(fill1.glm)
+AIC(fill1.glm)
+```
+
+#### 5. Check deviance residuals and collinearity
+
+```{r }
+residualPlots(fill1.glm, type="deviance")
+
+vif(lm(culm ~ basalarea+treatment+basalarea*treatment, data=fill))
+```
+
+#### 6. Check overdispersion
+
+```{r }
+library(performance)
+check_overdispersion(fill1.glm)
+```
+
+**Note** residual deviance \>\> residual df and dispersion stat \>\> 1 so overdispersed. Might be better with negative binomial rather than poisson.
+
+#### 7. Test the significance of fixed effects. In other words, compare the full model to a model without an interaction. Is the interaction significant?
+
+```{r }
+fill2.glm <- glm(culm~basalarea+treatment, family=poisson, data=fill)
+anova(fill1.glm, fill2.glm)
+```
+There is a strong interaction between basal area and treatment. However, the data are overdispersed and that could potentially drive the interaction effect. 
+
+#### 8. Fit a neg binomial glm. 
+```{r }
+library(MASS)
+fill1.nb <- glm.nb(culm~basalarea+treatment+basalarea*treatment, data=fill)
+summary(fill1.nb)
+AIC(fill1.nb)
+```
+
+#### 9. Check model diagnostics and dispersion statistics. Is this model a better fit than the poisson?
+
+```{r }
+residualPlots(fill1.nb, type="deviance")
+
+check_overdispersion(fill1.nb)
+
+```
+Dispersion statistic just over 1 so much better. The residual plots look OK and there are no influential observations. The AIC also indicates a better fit than the poisson. 
+
+
+#### 10. Determine the significance of fixed effects. Are you conclusion different or the same to the poisson glm?
+
+```{r }
+fill1.nb <- glm.nb(culm~basalarea+treatment+basalarea*treatment, data=fill)
+summary(fill1.nb)
+AIC(fill1.nb)
+
+fill2.nb <- glm.nb(culm~basalarea+treatment, data=fill)
+anova(fill1.nb, fill2.nb)
+summary(fill2.nb)
+AIC(fill2.nb)
+
+fill3.nb <- glm.nb(culm~basalarea, data=fill)
+summary(fill3.nb)
+AIC(fill3.nb)
+anova(fill2.nb, fill3.nb)
+
+fill4.nb <- glm.nb(culm~treatment, data=fill)
+anova(fill2.nb, fill4.nb)
+anova(fill1.nb, test="LRT")
+```
+
+There is no interaction effect with the nb, suggesting that the interaction in the Poisson model may have been driven by overdisperson. 

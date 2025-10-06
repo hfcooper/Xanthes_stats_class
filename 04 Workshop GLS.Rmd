@@ -1,0 +1,241 @@
+---
+title: "Modeling Heteroscedasticity with GLS"
+author: "Xanthe Walker"
+date: "2025-08-03"
+output:
+  html_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(nlme)
+library(ggeffects)
+library(ggplot2)
+library(emmeans)
+library(dplyr)
+library(lmtest)
+library(performance)
+library(sjPlot)
+```
+
+## Overview
+
+In this workshop, we explore how to detect and model **heteroscedasticity**—a violation of the assumption that residuals have constant variance—in linear models. We'll use the `nlme` package to fit **Generalized Least Squares (GLS)** models that account for changing variance across groups or with continuous predictors.
+
+We use two case studies:
+
+- **Mandible length among golden jackal populations** (heterogeneous group variances)
+- **Sockeye salmon case study** (variance modeled as a function of a continuous predictor)
+
+### Variance Structures in GLS
+
+GLS models allow us to **weight observations differently** depending on variance structure. This helps improve inference and model fit when the assumption of constant variance is violated.
+
+Here are common variance structures in ecological modeling, with tips for when to use each:
+
+| Function             | Use Case                                                  | Syntax                                      | When to Try It |
+|----------------------|------------------------------------------------------------|---------------------------------------------|----------------|
+| `varIdent()`         | Different variance per group                               | `weights = varIdent(form = ~ 1 | group)`    | Categorical predictor causes heterogeneity (e.g., treatments, sites, species) |
+| `varPower()`         | Variance changes with a continuous covariate (power law)   | `weights = varPower(form = ~ x)`            | Spread in residuals increases or decreases with x (often “fan-shaped” residual plot) |
+| `varExp()`           | Exponential change in variance with a covariate            | `weights = varExp(form = ~ x)`              | Variance changes rapidly with x (good if effect is stronger at high/low values) |
+| `varConstPower()`    | Constant + power (good for small x-values)                 | `weights = varConstPower(form = ~ x)`       | Predictor can be near zero but variance still increases with x |
+| `varFixed()`         | Known variances for each observation                       | `weights = varFixed(~ offset)`              | Variances are measured or known from data collection |
+| `varComb()`          | Combine group + continuous variance models                 | `weights = varComb(varIdent(...), varExp(...))` | Heterogeneity driven by both a categorical variable and a continuous variable |
+
+---
+
+**Quick decision rule for variance structures**
+
+1. Plot residuals vs fitted values and vs key predictors.  
+2. “Fan shape” → try `varPower()` or `varConstPower()`  
+3. Curved or rapid spread change → try `varExp()`  
+4. Different vertical spread by group → try `varIdent()`  
+5. If both factor and continuous effects matter → try `varComb()`  
+6. Start simple and compare models using `anova()` (likelihood ratio tests) or AIC to avoid overfitting.
+
+
+
+## Part 1: Differences in Mandible Length Among Populations
+
+Here we test if there are differences in mandible lengths between populations of golden jackals. 
+
+To demonstrate heterogeneity of variance, we simulate jaw length data for five jackal populations. Each population has its own mean and residual variance, simulating realistic differences in size and measurement precision.
+
+```{r}
+set.seed(1)
+ngroups <- 5
+nsample <- 10
+pop.means <- c(140, 145, 155, 140, 130)
+sigma <- rep(c(16, 14, 12, 1.5, 11), each = nsample)
+n <- ngroups * nsample
+eps <- rnorm(n, 0, sigma)
+x <- gl(ngroups, nsample, n, labels = LETTERS[1:5])
+means <- rep(pop.means, each = nsample)
+y <- as.numeric(means + eps)
+jackal <- data.frame(jaw = y, pop = x)
+```
+
+### Visualize Group Variance
+```{r}
+ggplot(jackal, aes(x = pop, y = jaw, fill = pop)) + geom_boxplot() + theme_classic()+scale_fill_viridis_d()
+```
+
+There are visible differences in variation among groups. For regression models with categorical predictors, heterogeneity often shows up as differing spread in boxplots.
+
+### Fit a linear model - a Homogeneous Model
+
+```{r}
+lm.jackal <- lm(jaw ~ pop, data = jackal)
+summary(lm.jackal)
+plot(lm.jackal)
+```
+
+This model assumes homogeneity of variance, which may not be appropriate here.
+
+### Fit a GLS model
+
+The GLS model allows group-specific variances using the `varIdent()` function.
+
+```{r}
+gls.jackal <- gls(jaw ~ pop, weights = varIdent(form = ~1 | pop), data = jackal)
+summary(gls.jackal)
+```
+
+We can compare the GLS model to the linear model (fit using `gls()` with no variance weights):
+
+```{r}
+gls.homog <- gls(jaw ~ pop, data = jackal)
+anova(gls.homog, gls.jackal)
+```
+
+> **Conclusion**: If the likelihood ratio test is significant and AIC is lower, the GLS model better accounts for heteroscedasticity.
+
+### Residual Diagnostics
+
+```{r}
+plot(gls.jackal)
+```
+
+The residuals look more homoscedastic with the group-specific variance model.
+
+> Using GLS gives us more flexibility and may improve coefficient precision when heteroscedasticity is present.
+
+---
+
+## Part 2: Sockeye Salmon Case Study
+
+This dataset reflects sockeye salmon (*Oncorhynchus nerka*) returning to the Fraser River system. We are interested in modeling how well counts at Mission (MisEsc) predict harvest plus escapement (SpnEsc).
+
+```{r}
+salmon <- read.csv("../../Data files/Sockeyedata.csv")
+ggplot(data = salmon, aes(x = MisEsc, y = SpnEsc, color = Year, shape = as.factor(Run))) +
+  geom_point() +theme_bw()+
+  labs(x = "Fish counted at Mission", y = "Harvest + Spawning Escapement")
+```
+
+### Fit a linear model 
+```{r}
+lmsockeye <- lm(SpnEsc ~ MisEsc, data = salmon)
+ggResidpanel::resid_panel(lmsockeye, plots = c("resid", "qq", "hist"), nrow = 1)
+```
+
+This model obviously violates the assumption of heterogeneity. We see a “fan shape” indicating that the variance increases with the number of fish passing Mission. The Q-Q plot and histogram of residuals also suggests that there are several large residuals, more than you would expect if the residuals came from a Normal distribution with constant variance.
+
+
+### Fit models with different variance structures
+```{r}
+lmsockeye <- gls(SpnEsc ~ MisEsc, data = salmon)
+fixedvar <- gls(SpnEsc ~ MisEsc, weights = varFixed(~ MisEsc), data = salmon)
+varpow <- gls(SpnEsc ~ MisEsc, weights = varPower(form = ~ MisEsc), data = salmon)
+varexp <- gls(SpnEsc ~ MisEsc, weights = varExp(form = ~ MisEsc), data = salmon) 
+varconstp <- gls(SpnEsc ~ MisEsc, weights = varConstPower(form = ~ MisEsc), data = salmon)
+```
+
+### Compare models
+
+```{r}
+anova(lmsockeye, fixedvar, varpow, varexp, varconstp)
+```
+
+> **Interpretation**: These models allow us to determine whether modeling variance as a function of fish count improves the fit. This is especially important when variance increases with the mean.
+
+The **constant + power** model often performs well when the predictor can be near zero, offering a hybrid that handles increasing variance and base-level noise.
+
+### Check final model
+```{r}
+plot(varconstp, plots = c("resid", "qq", "hist"), nrow = 3)
+```
+
+### Interpret model coefficients
+```{r}
+summary(varconstp)
+```
+This model assumes residual variance increases with the covariate MisEsc.
+const (119.49) is the baseline variance.
+power (1.10) shows the rate of increase — here, residual variance increases super-linearly with MisEsc.
+This confirms heteroskedasticity: observations with higher MisEsc values have more variable residuals.
+
+
+Intercept: When MisEsc = 0, the predicted SpnEsc is -6.12. This isn't meaningful biologically (you'd never have 0 fish at Mission), but it anchors the model.
+
+Slope for MisEsc (0.828): For each additional fish counted at Mission, we predict ~0.83 additional fish in harvest + spawning escapement.
+
+p-value for MisEsc < 0.001: This predictor is highly significant.
+
+p-value for Intercept = 0.48: Not significant, but this is rarely of interest in ecological regressions.
+
+The residual SD is low — good model fit.
+
+111 observations and 2 fixed effect parameters (intercept + slope).
+
+### Plot the model results
+```{r}
+plot(ggpredict(varconstp), show_data=TRUE)
+```
+
+
+
+## Exercise 1: Trunk Flare
+
+Goal: Explore how well diameter at breast height (DBH) predicts trunk flare diameter in trees, and determine whether the relationship differs among species. Specifically, determine whether a GLS model that accounts for non-constant variance provides a better fit than a standard linear model.
+
+1. **Read the data** from the `trunkfl.csv` file.
+2. **View the first few lines** of data to confirm successful import and examine the structure.
+3. **Subset the data** to include only Acer saccharinum (*Species = 4*).
+4. **Make a scatter plot** of trunk flare vs. diameter at breast height (DBH) for Acer saccharinum. Include a fitted line.
+5. **Fit a linear model** relating trunk flare to DBH using `lm()`. Use residual plots to evaluate model assumptions.
+6. **Fit a GLS model** where variance increases with DBH using `varPower()`.
+7. **Create diagnostic plots** of standardized residuals from the GLS model. Check homogeneity and normality assumptions using residual vs. fitted, QQ plots, and histograms.
+8. **Use AIC to compare models**: Which model (LM vs GLS) gives the better fit?
+9. **Compare parameter estimates** and their standard errors between LM and GLS. Do the estimates or inference change?
+10. **Use the full dataset (all species)** to:
+    - Fit a GLS model with the interaction between Species and DBH.
+    - Identify the optimal variance structure.
+    - Identify the optimal fixed effects structure (using AIC and nested model comparison).
+    - Plot the final model and interpret the results.
+
+---
+
+## Exercise 2: Benthic Biodiversity
+
+Goal: Evaluate how nutrient concentration in benthic mesocosms is influenced by macrofaunal biomass, enrichment (algae), and nutrient type. Test for and model heteroscedasticity using GLS, and identify the optimal fixed and variance structure for the data. Examine how model results change when a potential outlier is removed.
+
+1. **Read the data** from the `Biodiversity.csv` file.
+2. **Check the structure** of the dataset and confirm it imported correctly.
+3. **Create a boxplot** showing the variation in concentration for each nutrient–enrichment combination. Is there visual evidence of heterogeneity?
+4. **Fit a linear model** using biomass, enrichment, nutrient, all two-way interactions, and the three-way interaction.
+5. **Examine residual plots**. Is the homogeneity of variance assumption met?
+6. **Plot residuals vs predictors** (biomass, treatment, nutrient). Which variable(s) may be driving the heterogeneity?
+7. **Fit GLS models** using different variance structures:
+    - One accounting for treatment.
+    - One accounting for nutrient.
+    - One accounting for both treatment and nutrient interaction.
+8. **Compare GLS models** using `anova()`. Which model best accounts for heterogeneity? Plot residuals to confirm.
+9. **Use ML estimation** to test and refine the fixed effects structure:
+    - Test the 3-way interaction.
+    - Drop insignificant two-way interactions one at a time using likelihood ratio tests.
+    - Finalize the fixed effects.
+10. **Fit the final model using REML**. Check model assumptions. Identify any influential outliers.
+11. **Summarize and visualize the final model.**
+12. **Refit the model without the outlier.** Redo model selection and comparison. How do results change?

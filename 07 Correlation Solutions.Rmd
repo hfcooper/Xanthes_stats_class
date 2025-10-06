@@ -1,0 +1,382 @@
+---
+title: "Autocorrelation - Solutions"
+author: "Xanthe Walker"
+date: "2024-10-14"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(ggeffects)
+library(ggplot2)
+library(dplyr)
+library(nlme)
+library(broom.mixed)
+```
+
+
+## Exercises
+
+### Exercise #1: Irish forest data
+
+The data used are a subset of the data analysed in **Cruikshanks et al. (2006)**, a technical report by the Environmental Protection Agency, Wexford, Ireland.  
+
+We only use the 2003 data, and several recordings were dropped. The original research sampled 257 rivers in Ireland during 2002 and 2003.  
+
+One aim was to find a different tool for identifying acid-sensitive waters, which currently uses measures of pH.  The Sodium Dominance Index (SDI) was proposed as an alternative.  The motivation for this research is the increase in plantation forestry cover in Irish landscapes and its potential impacts on aquatic resources.
+
+
+#### 1. Read the data from `Irishforest.csv` and inspect the first few lines to ensure it was read correctly.  
+
+```{r}
+irish=read.csv(file="../../Data files/Irishforest.csv")
+names(irish)
+str(irish)
+```
+
+#### 2. Pay careful attention to the following variables (pH is the response variable):  
+   - Sodium Dominance Index (SDI)  
+   - Status as forested or not  
+   - Altitude  
+```{r}
+irish$Forested=as.factor(irish$Forested)
+```
+
+#### 3. Plot the data of pH and forested status in sampling space (Easting and Northing). Does there appear to be spatial correlation?  
+
+```{r}
+ggplot(irish, aes(Easting, Northing, size = pH, color = Forested)) + 
+  geom_point()
+```
+
+#### 4. Fit a linear model with pH as a function of SDI, forested status, altitude, **all two-way interactions**, and the **three-way interaction**. 
+
+```{r}
+m1=gls(pH~SDI*Altitude*Forested, data=irish)
+```
+
+#### 5. Examine model assumptions using residual plots.
+```{r}
+library(performance)
+check_model(m1, check = c("linearity", "homogeneity", "qq", "normality"))
+plot(m1)
+```
+
+#### 6. Extract and plot the residuals spatially (colored by residual value). Are the residuals spatially correlated?  
+```{r}
+irish$res <- as.numeric(residuals(m1))
+ggplot(irish, aes(Easting, Northing, colour = res)) + 
+  geom_point(size = 5) + scale_color_gradient2()
+```
+
+#### 7. Plot a variogram to assess spatial correlation.  
+```{r}
+plot(Variogram(m1, form = ~ Easting + Northing, data = irish))
+```
+
+#### 8. Add **at least two different spatial correlation structures** to the model.
+```{r}
+M1C <- gls(pH ~ SDI * Forested * Altitude, correlation = corRatio(form = ~Easting + Northing, nugget = TRUE), data = irish)
+
+M1E <- gls(pH ~ SDI * Forested * Altitude,
+correlation = corExp(form = ~ Easting +
+Northing, nugget = TRUE), data = irish)
+```
+
+#### 9. Compare models with different spatial correlation structures using AIC. Make a table of AIC values.  
+```{r}
+AIC(m1, M1C, M1E)
+```
+
+#### 10. Plot a variogram of the best model. Is the spatial correlation accounted for?
+```{r}
+
+plot(Variogram(M1C, form = ~ Easting + Northing, data = irish))
+```
+
+#### 11. If not, describe your next steps.
+
+Try different correlation structures. 
+
+
+### Exercise #2: Plankton / Cod dataset
+
+Data from:  
+Freitas, C., E. M. Olsen, H. Knutsen, J. Albretsen, and E. Moland. 2016.  
+Temperature-associated habitat selection in a cold-water marine fish. *Journal of Animal Ecology* 85:628–637.
+
+The authors examined the effect of ocean temperature on dive depth of individually tagged Atlantic cod along the Norwegian coast.
+
+
+#### 1. Read the data from `Cod_Daily_Depth.csv`  and inspect the first few lines to ensure it was read correctly.    
+```{r, message=FALSE}
+library(tidyverse)
+
+d <- read.csv("../../Data files/Cod_daily_depth_data.csv")
+```
+
+#### 2. Examine the structure of the dataset.  
+```{r, message=FALSE}
+head(d)
+str(d)
+```
+
+#### 3. Change the date column from `day/month/year` to `year-month-day` format using the `lubridate` package.  
+```{r, message=FALSE}
+d=d%>%
+  mutate(date = lubridate::dmy(date)) %>%
+  rename(temperature = Temperature_1m) %>%
+  na.omit %>% 
+  as_data_frame() %>%
+  arrange(fish, date)
+d
+```
+
+#### 4. Plot log-transformed dive depth as a function of temperature for each fish. Why log-transform depth here?
+```{r, message=FALSE}
+
+#Split into three plots so you can see the data better
+d <- d %>%
+  mutate(facet_fish = ntile(fish, 3))
+
+
+for (batch in unique(d$facet_fish)) {
+  p=ggplot(filter(d, facet_fish==batch), aes(y=log(depth_mean_day), x=temperature)) + 
+  geom_point(alpha = 0.3) +
+  geom_smooth()+
+  facet_wrap(~fish)
+
+  print(p)
+}
+
+```
+
+#### 5. Center the temperature predictor to reduce correlation between intercepts and slopes. 
+```{r, message=FALSE}
+d <- d %>% mutate(temperature_centered = temperature - mean(temperature))
+```
+
+#### 6. Fit a mixed-effects model predicting dive depth from centered surface temperature with:  
+   - Random intercept for `fish`  
+   - Random slope for `temperature_centered` grouped by `fish`  
+   - Use `nlme::lme` (not `lme4`) so that we can model residual correlation.
+```{r, message=FALSE}
+library(nlme)
+m1 <- lme(
+  log(depth_mean_day) ~ temperature_centered, random = ~ 1 + temperature_centered | fish, data = d)
+```
+
+#### 7. Examine the model fit. Plot fitted relationships for each fish.
+```{r, message=FALSE}
+summary(m1)
+
+# Get fitted values from the model
+d_pred <- data.frame(
+  d,
+  fitted = fitted(m1)
+)
+
+# Plot observed vs fitted for each fish
+for (batch in unique(d_pred$facet_fish)) {
+  p <- ggplot(filter(d_pred, facet_fish == batch), 
+              aes(x = temperature_centered, y = depth_mean_day)) +
+    geom_point(alpha = 0.3) +
+    geom_line(aes(y = exp(fitted)), colour = "red") +
+    facet_wrap(~fish) +
+    labs(x = "Centered Temperature", y = "Depth (m)",
+         title = "Observed (points) vs Fitted (red line)")
+  
+  print(p)
+}
+```
+
+#### 8. Plot residuals versus fitted values for each fish.
+```{r, message=FALSE}
+
+d_pred <- data.frame(
+  d,
+  fitted = fitted(m1),
+  resid = resid(m1, type = "normalized")  # type = "normalized" is recommended for nlme models
+)
+
+for (batch in unique(d_pred$facet_fish)) {
+  p=ggplot(filter(d_pred, facet_fish==batch), aes(fitted, resid)) + 
+  geom_point(alpha = 0.3) +
+  geom_hline(yintercept = 0, colour = "red")+
+  facet_wrap(~fish)
+
+  print(p)
+}
+```
+
+
+#### 9. Plot residuals versus date for each fish.
+```{r, message=FALSE}
+for (batch in unique(d_pred$facet_fish)) {
+  p=ggplot(filter(d_pred, facet_fish==batch), aes(date, resid)) + 
+  geom_point(alpha = 0.3) +
+  geom_hline(yintercept = 0, colour = "red")+
+  facet_wrap(~fish)
+
+  print(p)
+}
+```
+
+#### 10. Use the autocorrelation function (ACF) to examine correlation of residuals between days. How correlated are values one day apart?  
+```{r, message=FALSE}
+plot(ACF(m1, resType = "normalized"))
+
+#So the residuals one day apart are correlated at a value of almost 0.8! That's far from our assumption of independent residuals.
+```
+
+#### 11. Add a temporal autocorrelation structure (`corAR1()`).
+```{r, message=FALSE}
+d=as.data.frame(d)
+names(d)
+m3 <- lme(log(depth_mean_day) ~ temperature_centered, 
+  random = ~ 1 + temperature_centered | fish, data = d,
+  correlation = 
+    corAR1()
+    )
+```
+
+#### 12. Examine the residuals versus fitted values and versus date again, using `type = "normalized"` residuals.  
+```{r, message=FALSE, fig.height=12, fig.width=12}
+plot(m3, resid(., type = "normalized") ~ lubridate::day(date) | fish, 
+  abline = 0, cex = 0.3)
+plot(m3, resid(., type = "normalized") ~ fitted(.) | fish, 
+  abline = 0, cex = 0.3)
+```
+
+```{r, message=FALSE}
+plot(ACF(m3, resType = "normalized"))
+```
+
+Let's try making the plots with the default residual type.
+```{r, message=FALSE, fig.height=12, fig.width=12}
+plot(m3, resid(.) ~ lubridate::day(date) | fish, abline = 0, cex = 0.3)
+plot(m3, resid(.) ~ fitted(.) | fish, abline = 0, cex = 0.3)
+
+#The default, "response", does not incorporate the correlation structure. That's not very helpful when we are trying to tell if our correlation structure helped.
+```
+
+#### 13. Plot the final fitted model.  
+    - Transform predictions from log(depth) back to depth for interpretation.  
+    - Use `ggpredict` for population-level predictions.  
+    - (**Bonus**) Plot a separate slope and intercept for each fish.  
+
+```{r, message=FALSE}
+#Let's make a more finished version of our model predictions. Our model is predicting log(depth). Let's transform our predictions to depth itself as a function of temperature.
+
+#Because we will be plotting a curved line, we can't rely on just making predictions at the temperatures that we observed. Instead, we need to create a data frame with a fine scale and regular series of temperatures (otherwise our lines would be jagged). We also want to make sure we don't predict outside the range of temperatures observed for any one fish. There are many ways we could create this new data frame to predict on. Below is one concise way to do it with dplyr:
+
+###option for overall model fit - this is what I would present in a paper
+library(ggeffects)
+
+g.pred=ggpredict(m3, terms = c("temperature_centered[all]")) 
+g.pred=as.data.frame(g.pred)
+names(g.pred)
+
+head(g.pred)
+g.pred=mutate(g.pred, temp = x + mean(d$temperature))
+names(d)
+
+plot=ggplot() 
+plot=plot +geom_point(data=d, aes(y=-(depth_mean_day), x=temperature, color=as.factor(d$fish)))
+plot=plot +  geom_line(data=g.pred, aes(temp, y = -(predicted)), lwd = 1.25) +   geom_ribbon(data=g.pred, aes(temp, ymax = -(conf.high), ymin = -(conf.low)), alpha = 0.2) 
+  
+plot=plot+   labs(y = "Depth (m)", x = "Temperature (C)", color="Fish") +  theme_light() 
+plot
+```
+
+
+Here is another option showing predictions for each fish as lines
+```{r, message=FALSE}
+
+sample_size <- d %>% group_by(fish) %>%
+  summarize(n = n())
+newdata <- d %>% 
+  group_by(fish) %>% 
+  summarise(
+    min_temp = min(temperature_centered),
+    max_temp = max(temperature_centered)) %>%
+  group_by(fish) %>%
+  do({
+    data_frame(
+      fish = rep(.$fish, 50), 
+      temperature_centered = seq(.$min_temp, .$max_temp, length.out = 50))
+  }) %>%
+  mutate(temperature = temperature_centered + mean(d$temperature)) %>%
+  left_join(sample_size)
+newdata
+
+newdata$pred_fish <- predict(m3, newdata = newdata)
+names(newdata)
+
+# for population predictions
+g.pred=ggpredict(m3, terms = c("temperature_centered[all]")) 
+g.pred=as.data.frame(g.pred)
+names(g.pred)
+
+head(g.pred)
+g.pred=mutate(g.pred, temp = x + mean(d$temperature))
+
+plot=ggplot() + 
+  geom_line(data=newdata, aes(temperature, -exp(pred_fish), group = fish, colour = n), alpha = 0.5) 
+ 
+plot=plot +  geom_line(data=g.pred, aes(temp, y = -(predicted), lwd = 1.25)) +
+  geom_ribbon(data=g.pred, aes(temp, ymax = -(conf.high), ymin = -(conf.low)), alpha = 0.2) 
+  
+plot=plot+   labs(y = "Depth (m)", x = "Temperature (C)", colour = "Samples") +  theme_light() +   scale_colour_distiller(palette = "Greys", direction = 1)
+
+plot
+
+```
+
+Here is another option showing predictions for each fish as lines
+```{r, message=FALSE}
+
+sample_size <- d %>% group_by(fish) %>%
+  summarize(n = n())
+newdata <- d %>% 
+  group_by(fish) %>% 
+  summarise(
+    min_temp = min(temperature_centered),
+    max_temp = max(temperature_centered)) %>%
+  group_by(fish) %>%
+  do({
+    data_frame(
+      fish = rep(.$fish, 50), 
+      temperature_centered = seq(.$min_temp, .$max_temp, length.out = 50))
+  }) %>%
+  mutate(temperature = temperature_centered + mean(d$temperature)) %>%
+  left_join(sample_size)
+newdata
+
+newdata$pred_fish <- predict(m3, newdata = newdata)
+names(newdata)
+
+# for population predictions
+g.pred=ggpredict(m3, terms = c("temperature_centered[all]")) 
+g.pred=as.data.frame(g.pred)
+names(g.pred)
+
+head(g.pred)
+g.pred=mutate(g.pred, temp = x + mean(d$temperature))
+
+plot=ggplot() + 
+  geom_line(data=newdata, aes(temperature, -exp(pred_fish), group = fish, colour = n), alpha = 0.5) 
+ 
+plot=plot +  geom_line(data=g.pred, aes(temp, y = -(predicted), lwd = 1.25)) +
+  geom_ribbon(data=g.pred, aes(temp, ymax = -(conf.high), ymin = -(conf.low)), alpha = 0.2) 
+  
+plot=plot+   labs(y = "Depth (m)", x = "Temperature (C)", colour = "Samples") +  theme_light() +   scale_colour_distiller(palette = "Greys", direction = 1)
+
+plot
+
+```
+
+Note: The `corAR1()` correlation structure is just one of a number of temporal correlation structures we could have fit. It is the simplest, and probably most common to use. nmle allows us to also fit higher order auto regressive models in the residuals. For example, an AR2 model would also estimate a regression parameter for residuals that are 2 time steps apart. This, and possible moving average coefficients, can be estimated with the `nlme::corARMA()`. 
+
+Models with different correlation structures can be compared via AIC, and perhaps more importantly, by inspecting the residuals yourself with well-thought-out plots. Zuur et al. makes the point that fitting any temporal autocorrelation structure is usually far more important than getting the perfect structure. Start with AR1 and try more complicated structures if that seems insufficient.
+

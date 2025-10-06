@@ -1,0 +1,659 @@
+---
+title: "Model Selection and Validation"
+author: "Xanthe Walker"
+date: "2025-08-05"
+output:
+  html_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+library(dplyr)
+library(ggplot2)
+library(nlme)
+library(lme4)
+library(MuMIn)
+library(MASS)
+library(sjPlot)
+library(performance)
+library(caret)
+library(GGally)
+```
+
+## Introduction
+
+In this workshop, we will explore **model selection and validation** using the `mammals.csv` dataset.
+
+**Research question:** *What factors predict how long mammals sleep?*  
+We will use data on 39 species of mammals from 7 different orders, with **Order** included as a random intercept.
+
+We will work through four approaches:
+
+1. **Likelihood Ratio Tests for Minimum Adequate Model** using a structured 10-step protocol.  
+2. **Stepwise AIC** (demonstrated but not recommended).  
+3. **Model averaging** to incorporate model uncertainty.  
+4. **Cross-validation** to assess predictive performance.
+
+---
+
+## Load and inspect the data
+
+We first load the dataset and select variables of interest, removing incomplete cases.
+
+```{r}
+mammals <- read.csv("../../Data files/mammals.csv")
+
+mammalsc <- mammals %>%
+  dplyr::select(total_sleep, life_span, gestation,
+                brain_wt, body_wt, predation, 
+                exposure, danger, order) %>%
+  filter(complete.cases(.))
+
+str(mammalsc)
+summary(mammalsc)
+```
+
+---
+
+## Explore relationships between predictors
+
+Before modeling, it’s important to look for collinearity between predictors.  
+Here we use `GGally::ggpairs` to visualize scatterplots, correlations, and distributions for each variable.
+
+```{r}
+GGally::ggpairs(mammalsc)
+```
+
+Predictor variables will almost always be correlated in observational studies.  
+When these correlations are **strong**, it can be difficult to estimate parameters in a multiple regression model.  
+This can lead to coefficients with **large standard errors** and unstable model estimates.
+
+When deciding which predictors to include, consider:
+
+- Are the predictors **ecologically relevant**?  
+- Are they **feasible to collect** in other studies?  
+- Are they **closer to the mechanism** underlying the response?  
+- **Rule of thumb:** have at least **10–20 observations per predictor** in regression.
+
+---
+
+### Strategies for handling collinearity
+
+- **Keep all variables** if the focus is on prediction and collinearity does not cause instability.  
+- **Include collinear variables** if estimating causal effects and they each have separate direct effects on the response.  
+- **Drop one variable** from a set of highly correlated predictors (e.g., correlation > 0.7).  
+- **Compare univariate regressions** and choose the predictor with the strongest relationship to the response.  
+- **Stepwise model selection** (often drops collinear variables automatically — but be cautious, this can lead to overfitting).  
+- **Principal Components Analysis (PCA)** to combine correlated variables into composite predictors.  
+- **Structural Equation Modeling (SEM)** to model complex relationships explicitly.
+
+---
+
+### Checking collinearity in R
+
+We can use the `performance` package to calculate **Variance Inflation Factors (VIF)** and assess collinearity.
+
+```{r}
+# Fit a simple model with all predictors for collinearity check
+col_test <- lm(total_sleep ~ life_span + gestation + log(body_wt) + log(brain_wt) +
+                 predation + exposure + danger, data = mammalsc)
+
+performance::check_collinearity(col_test)
+```
+
+VIF values above **5** (sometimes above **10**) may indicate problematic collinearity, especially if the goal is to estimate effect sizes precisely.
+
+> **Remember:** Collinearity is not inherently “bad” — it’s a problem when it prevents you from answering your research question or leads to unstable model estimates.
+
+---
+
+# 1. Likelihood Ratio Tests for Minimum Adequate Model (10-Step Protocol)
+
+We will follow this process:
+
+1. **Fit a linear regression.**  
+2. **Fit a GLS model** (baseline for comparison).  
+3. **Choose variance structure** (if needed).  
+4. **Fit the mixed-effects model** (REML).  
+5. **Compare models** (GLS vs LME).  
+6. **Validate model** (diagnostics).  
+7. **Find optimal fixed effects** – drop interactions first, then main effects.  
+8. **Repeat selection** until the best fixed structure is found.  
+9. **Refit with REML** and validate.  
+10. **Interpret results**.
+
+---
+
+### Step 1: Fit a linear regression
+
+We start with a simple multiple regression (`lm`) assuming no random effects and constant variance.
+
+```{r}
+lm1 <- lm(total_sleep ~ life_span + gestation + log(body_wt) + danger, data = mammalsc)
+summary(lm1)
+```
+
+---
+
+### Step 2: Fit a GLS model
+
+A GLS model allows us to compare with future mixed models and adjust variance structures if needed.
+
+```{r}
+gls1 <- gls(total_sleep ~ life_span + gestation + log(body_wt) + danger,
+            data = mammalsc)
+summary(gls1)
+```
+
+---
+
+### Step 3 and 4: Choose a Variance (or Random effect) Structure and fit the model  
+
+Check residual patterns to see if variance changes with predictors or groups.  
+If heteroscedasticity is present, we can specify variance functions.
+
+We add **Order** as a random intercept to account for species being grouped by order.
+
+```{r}
+lme1 <- lme(total_sleep ~ life_span + gestation + log(body_wt) + danger,
+            random = ~ 1 | order,
+            data = mammalsc,
+            method = "REML")
+summary(lme1)
+```
+
+---
+
+### Step 5: Compare new mixed-effects model with old
+
+Compare models using maximum likelihood to see if adding random effects improves fit.
+
+```{r}
+gls1_ml <- update(gls1, method = "ML")
+lme1_ml <- update(lme1, method = "ML")
+anova(gls1_ml, lme1_ml)
+```
+
+---
+
+### Step 6: Validate model
+
+Check for assumption violations:  
+- Homogeneity of residuals.  
+- Normality.  
+- Outliers.
+
+```{r}
+check_model(lme1)
+```
+
+---
+
+### Steps 7 & 8: Find optimal fixed effects structure
+
+First drop interaction terms (if present), then drop main effects one at a time, comparing models with likelihood ratio tests.
+
+```{r}
+lme1_ml <- update(lme1, method = "ML")
+drop1(lme1_ml, test = "Chisq")
+```
+
+---
+
+### Step 9: Refit with REML and validate
+
+After selecting the optimal fixed structure, refit the model using REML for final coefficient estimates.
+
+```{r}
+lme_final <- update(lme1, fixed = total_sleep ~ danger,
+                    method = "REML")
+summary(lme_final)
+check_model(lme_final)
+```
+
+---
+
+### Step 10: Interpret
+
+Interpret coefficients, p-values, and R² (marginal and conditional).
+
+```{r}
+tab_model(lme_final, show.se=TRUE)
+
+# Get predicted values from the model for danger
+pred <- ggeffects::ggpredict(lme_final, terms = "danger")
+
+# Plot predictions with confidence intervals
+plot(pred, show_data = TRUE) +
+  labs(x = "Danger index",
+       y = "Predicted total sleep (hours)",
+       title = "Predicted relationship between danger and total sleep") +
+  theme_minimal()
+```
+
+---
+
+
+# 2. Stepwise AIC
+
+Using **stepwise elimination** or **addition** of terms is a common practice — but also **highly criticized**.
+
+Stepwise model selection involves:
+
+- Fitting a multiple regression with many variables.  
+- Iteratively adding or deleting terms, refitting the model each time.  
+- Continuing until only “statistically significant” terms remain.
+
+---
+
+## How it works
+
+- **`MASS` package**: `stepAIC()` function (`direction = "backward"`, `"forward"`, or `"both"`).  
+- **`lmerTest` package**: `step()` function (can step through both random and fixed effects).  
+
+> **Note:** A **Likelihood Ratio Test (LRT)** of full vs reduced models is **not** the same as backward stepwise selection.  
+> `drop1()` drops one term at a time and tests each against the full model.  
+> The `step()` or `stepAIC()` function will drop the “worst” term (or add the “best”), then repeat the process iteratively.
+
+---
+
+### Backward selection:
+
+1. Fit a full model containing all predictors of interest.  
+2. Consider all possible models formed by dropping one of these predictors.  
+3. Keep the current model, or drop the “worst” predictor depending on:  
+   - Highest p-value (> 0.05)  
+   - Adjusted R² (higher is better) for `lm`  
+   - AIC (lower is better) for `lme`  
+4. Repeat until no improvement is possible.
+
+---
+
+### Forward selection:
+
+1. Fit a null model containing no predictors.  
+2. Consider all possible models formed by adding 1 predictor at a time.  
+3. Keep the current model, or add the predictor based on comparisons between nested models.  
+4. Repeat until no improvement is possible.
+
+---
+
+Here, we will use the **same model** as before with `life_span`, `gestation`, `log(body_wt)`, and `danger`, and run `stepAIC()`.
+
+The **default** direction is backward selection.
+
+```{r}
+step_model <- stepAIC(lme1_ml, direction = "backward")
+summary(step_model)
+```
+
+---
+
+### Reading the output
+
+- The first table shows the current “best” model (`<none>`), indicating no variables have been dropped yet, compared to all possible models with one fewer predictor.  
+- Sorted from lowest (best fitting) to highest (worst fitting) AIC.  
+- If removing a variable results in a **lower** AIC, it is dropped.
+
+For example:  
+- Removing `life_span` might lower the AIC from 261 to 260 — stepAIC will drop it.  
+- The final model keeps the remaining predictors because removing any of them would **increase** AIC.
+
+---
+
+### But is a small change in AIC meaningful?
+
+An AIC change from 261.67 to 260.02 is **technically** “better” — but is the difference meaningful?  
+Rules of thumb for meaningful AIC change: ΔAIC of 2, 5, or even 10.
+
+---
+
+### Key takeaways:
+
+- `stepAIC()` is **more conservative** than some backward selection methods — less likely to drop variables quickly.  
+- It may keep more predictors than backward selection by LRT, leading to **more complex models**.  
+- The results are **not** the same as the LRT-based full vs reduced model comparisons.  
+- For **inference**, LRT-based model selection is generally preferred.  
+- For **exploration**, stepwise selection can be used — but not if you claim it is hypothesis testing!  
+- Always be transparent about your method and why you chose it.
+
+---
+
+
+# 3. Model Averaging (Multi-Model Inference)
+
+The **Akaike Information Criterion (AIC)** is often used to choose among competing models, not just nested models.  
+AIC balances **model fit** with **model complexity** — the best model has the **lowest AIC**.
+
+---
+
+## Why use model averaging?
+
+Rather than selecting a single “best” model, we can average predictions or parameter estimates among multiple “good” models.  
+This incorporates **model uncertainty** into our estimates by weighting each model’s parameters by that model’s Akaike weight.
+
+---
+
+### Steps for model averaging
+
+1. Write down all **biologically plausible** models (or fit all subsets of predictors).  
+2. Fit each model and calculate AIC for each.  
+3. Compute **Akaike weights** from AIC values — these reflect the *relative plausibility* of each model.  
+4. Identify the **model set** based on a ΔAIC threshold (commonly ≤ 4 or ≤ 6 from the best model).  
+5. Calculate weighted predictions and SEs that reflect both model uncertainty and sampling uncertainty.
+
+---
+
+## How it works in practice
+
+Here, we use the `MuMIn::dredge()` function, which returns all possible subsets of the starting model, ranked by AIC.
+
+```{r}
+# Generate all subsets of the full ML model
+all_models <- dredge(lme1_ml)
+
+# View the top models
+all_models
+```
+
+The list is sorted by AIC from “best” to “worst.”  
+For example, the model containing `danger`, `gestation`, and `log(body_wt)` might have the smallest AIC and thus the largest weight.  
+Several other models may have similar AIC values and moderate weights.
+
+---
+
+## Selecting models to average
+
+We generally avoid averaging across models with negligible support (very low weights).  
+Instead, we select all models within a certain ΔAIC threshold of the best model — here we’ll use ΔAIC ≤ 4.
+
+```{r}
+# Average only models within delta < 4
+avg_model <- model.avg(all_models, subset = delta < 4)
+summary(avg_model)
+```
+
+---
+
+## Interpreting averaged coefficients
+
+The output shows two sets of coefficients:
+
+- **Full average**: Assigns 0 to predictors not present in a given model before averaging — shrinks weak parameters toward zero (more conservative; recommended for interpretation).  
+- **Conditional average**: Averages only across models where the predictor is included — can give larger effect sizes for predictors with low support.
+
+> **Best practice**: Use the **full average** for inference, as it guards against overestimating the importance of weak predictors.
+
+---
+
+## Key points
+
+- **Exploratory** use: All-subsets selection of huge models (with many predictors/interactions) can overfit and include uninformative parameters.  
+- **Inference** use: Limit candidate models to a small set that reflect clear, biologically motivated hypotheses.  
+- Be explicit in your methods about the ΔAIC threshold and model selection process.  
+- In our example, model averaging suggests that only `danger` is consistently important across plausible models.
+
+
+
+# 4. Cross-Validation
+
+To evaluate the performance of a model, we need to measure how well the predictions made by the model match the observed data.
+
+There are several common cross-validation designs:
+
+1. **Refit the model on a new dataset**  
+   - Train model on one dataset  
+   - Test model predictions on a completely independent dataset  
+
+2. **Split data into training and testing datasets**  
+   - Randomly subset a percentage (e.g., 50%) of observations  
+   - For grouped data (with random effects):  
+     - Train model on all data from a subset of groups (e.g., 6 sites), test on the remaining group  
+     - Alternatively, split data within each group so part goes to training and part to testing  
+
+3. **Leave-one-out cross-validation (LOO)**  
+   - Train model on all but one observation, test on the held-out observation  
+   - Repeat for every observation in the dataset  
+
+---
+
+## k-fold cross-validation
+
+A common approach is **k-fold CV**:
+
+- Partition the data into *k* subsets ("folds")  
+- Train the model on *k-1* folds, test on the remaining fold  
+- Repeat until each fold has served as the test set once  
+- Pool results to estimate model fit (e.g., cross-validated R² or RMSE)
+
+**Repeated k-fold CV** reduces variability in the evaluation and is useful for small datasets.  
+
+---
+
+## When to use which approach
+
+- **Small datasets** → Repeated k-fold CV is more reliable  
+- **Stable model performance & large dataset** → Regular k-fold CV may be sufficient  
+- **LOO CV** → Every observation is tested, but can be computationally expensive  
+
+---
+
+## Using the `performance` package
+
+We can easily compute CV metrics using the `performance` package.
+
+First, we look at basic performance metrics for the model:
+
+```{r}
+performance(lme_final)
+```
+
+Then we perform **k-fold cross-validation** (here, k = 5):
+
+⚠ **Important note on scaling predictors:**  
+If you use the `performance` package for CV, you cannot keep `scale()` calls directly in your model formula (e.g., `y ~ scale(x)`).  
+Instead, scale your predictors beforehand and use the scaled columns in the model.  
+This avoids errors during cross-validation because `performance_cv()` refits the model internally.
+
+- `stack = FALSE` means performance is computed within each fold, then averaged across folds  
+- `method = "k_fold"` can be replaced with `"loo"` (leave-one-out) or `"holdout"`
+
+```{r}
+set.seed(123)
+performance_cv(lme_final, method = "k_fold", k = 5, stack = FALSE)
+```
+
+---
+
+## Interpreting CV metrics
+
+- **R²**: Squared correlation between observed and predicted values. Higher = better.  
+  - **Marginal R²** (from `performance()`): proportion of variance explained by **fixed effects** only.  
+  - **Conditional R²**: proportion explained by **both fixed and random effects**.  
+  - **Cross‑validated R²** (from `performance_cv()`): how much variance is explained when predicting unseen folds.  
+- **RMSE**: Root Mean Squared Error — average prediction error, in the same units as the response. Lower = better.  
+- **MSE**: Mean Squared Error — same as RMSE but squared; more sensitive to large errors.
+
+**What is good?**  
+- Depends on the scale of your outcome and how much error is acceptable.  
+- Compare **CV metrics** to **in‑sample metrics**:  
+  - If CV R² is much lower than in‑sample R² → model may not generalize well (possible overfitting).  
+  - If CV RMSE is much higher than in‑sample RMSE → predictions are less accurate on new data.
+
+**Example from our model:**  
+- **In‑sample**: Marginal R² ≈ 0.40, RMSE ≈ 3.36 hours → model explains ~40% of variance, with moderate prediction error on training data.  
+- **Cross‑validated**: R² ≈ 0.13, RMSE ≈ 3.8 hours → when predicting unseen folds, variance explained drops sharply, and prediction error increases slightly.  
+- This gap suggests the model’s fixed effects have limited predictive power for new observations — it may be overfitting or missing important predictors.
+
+**MSE/RMSE rules of thumb:**  
+- MSE close to 0 → good fit.  
+- MSE increases exponentially with error size.  
+- RMSE is easier to interpret because it’s in the same units as the response variable.
+---
+
+
+## Grouped k-fold cross-validation for mixed models
+
+When working with mixed models, we must avoid splitting data from the same group into both training and test sets.  
+Here, we’ll implement **manual grouped k‑fold cross-validation** so that all observations from a given `order` are assigned to the same fold.
+
+```{r}
+library(lme4)
+
+set.seed(123)
+
+# Number of folds
+k <- 5
+
+# Get unique groups and randomly assign them to folds
+groups <- unique(mammalsc$order)
+fold_assignments <- sample(rep(1:k, length.out = length(groups)))
+names(fold_assignments) <- groups
+
+# Data frame to store results
+cv_results <- data.frame(Fold = integer(), R2 = numeric(), RMSE = numeric())
+
+# Loop through folds
+for (fold in 1:k) {
+  
+  # Identify test and train groups
+  test_groups <- names(fold_assignments[fold_assignments == fold])
+  train_data <- mammalsc[!mammalsc$order %in% test_groups, ]
+  test_data  <- mammalsc[mammalsc$order %in% test_groups, ]
+  
+  # Fit the mixed model on the training data
+  model <- lmer(total_sleep ~ life_span + gestation + log(body_wt) + danger + (1|order),
+                data = train_data)
+  
+  # Predict on the test data
+  preds <- predict(model, newdata = test_data, allow.new.levels = TRUE)
+  
+  # Calculate R² and RMSE for this fold
+  ss_res <- sum((test_data$total_sleep - preds)^2)
+  ss_tot <- sum((test_data$total_sleep - mean(test_data$total_sleep))^2)
+  r2 <- 1 - (ss_res / ss_tot)
+  rmse <- sqrt(mean((test_data$total_sleep - preds)^2))
+  
+  # Store results
+  cv_results <- rbind(cv_results, data.frame(Fold = fold, R2 = r2, RMSE = rmse))
+}
+
+# Average performance across folds
+cv_summary <- data.frame(
+  Mean_R2 = mean(cv_results$R2),
+  SD_R2   = sd(cv_results$R2),
+  Mean_RMSE = mean(cv_results$RMSE),
+  SD_RMSE   = sd(cv_results$RMSE)
+)
+
+cv_results
+cv_summary
+```
+
+This approach:  
+- Respects the grouping structure in your random effect (`order`)  
+- Gives you a realistic assessment of how well the model predicts on **entirely unseen groups**  
+- Allows you to report both fold‑level metrics and the average performance across folds
+
+### Interpreting grouped CV results
+
+The `cv_results` table shows **fold‑level performance** for each test set (all species from one or more `order` values):
+
+- **R²** indicates how much variance the model explains in that fold’s test data.  
+  - Positive values → model explains some variance.  
+  - Negative values → model predictions are worse than simply predicting the mean of the test set.  
+- **RMSE** is the average prediction error in hours of total sleep; lower values indicate more accurate predictions.
+
+In our results:
+- Fold 2 (R² ≈ 0.72, RMSE ≈ 2.62) → The model predicted this held‑out order well.
+- Fold 3 (R² ≈ –1.84, RMSE ≈ 2.81) → The model predicted very poorly; worse than the mean.
+
+The `cv_summary` table averages performance across folds:
+- **Mean_R2 ≈ 0.03** → On average, the model explains almost none of the variance in unseen orders.  
+- **SD_R2 ≈ 1.06** → R² varies widely across folds — the model works well for some orders, poorly for others.  
+- **Mean_RMSE ≈ 3.03** → Predictions are off by about 3 hours of total sleep on average.  
+- **SD_RMSE ≈ 0.50** → RMSE is relatively consistent across folds.
+
+**Key takeaway:**  
+The model’s ability to generalize to entirely new orders is weak. Some groups are predicted well, but others very poorly — likely because important predictors of differences between orders are missing from the fixed effects.
+
+
+---
+
+
+# Exercises
+
+## Maryland Biological Stream Survey
+
+We are interested in exploring the relationship between abundance of longnose dace and chemical and biological characteristics of the streams in which they were counted.
+
+**Predictors in the dataset include:**
+
+- **stream**: name of each sampled stream (i.e., the name associated with each case)  
+- **longnosedace**: number of longnose dace (*Rhinichthys cataractae*) per 75-meter section of stream  
+- **acreage**: area (in acres) drained by the stream  
+- **do2**: dissolved oxygen (mg/liter)  
+- **maxdepth**: maximum depth (cm) of the 75-meter segment of stream  
+- **no3**: nitrate concentration (mg/liter)  
+- **so4**: sulfate concentration (mg/liter)  
+- **temp**: water temperature on the sampling date (°C)  
+
+---
+
+### 1. Read in the dataset
+Read in `longnosedace.csv`.
+
+---
+
+### 2. Fit a model containing all predictor variables (except `stream`)
+- Scale the predictors in the model  
+- Using estimated coefficients and SEs, comment on:  
+  a) Statistical significance (evidence coefficients ≠ 0)  
+  b) Potential biological significance (magnitude of estimated effects)  
+- Assume assumptions are met for now  
+
+---
+
+### 3. Find the optimal fixed effects structure
+- Use log-likelihood ratio tests (LRT) to compare reduced models against the full model  
+- Identify the minimum adequate model  
+
+---
+
+### 4. Use `stepAIC` to find the "best" model
+- Compare results with those from LRT-based selection  
+
+---
+
+### 5. Fit the model chosen by `stepAIC`
+- Inspect coefficients and statistical significance  
+
+---
+
+### 6. Fit all possible models
+- Use `dredge()` to consider all combinations of predictors  
+- Is there a clear “best” model based on AIC?  
+
+---
+
+### 7. Model averaging (ΔAIC < 4)
+- Average coefficients across models within 4 AIC units of the best model  
+
+---
+
+### 8. 95% confidence set of models
+- Use cumulative weight ≤ 0.95 to identify the set of models in the “confidence set”  
+
+---
+
+### 9. Model-averaged coefficients for the confidence set
+- Average coefficients across models in the 95% confidence set  
+- Interpret “full” vs “conditional” averages  
+
+---
+
+### 10. Cross-validation of the best model
+- Perform k-fold CV on the best model from `dredge()`  
+- Compare CV R² and RMSE to in-sample values from `lm()`  
+- Note: If using `performance`, scale predictors in the dataset before modeling (don’t use `scale()` in the formula)

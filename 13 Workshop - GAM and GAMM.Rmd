@@ -1,0 +1,401 @@
+---
+title: "Workshop - GAMs and GAMMs"
+author: "Xanthe Walker"
+date: "2024-11-11"
+output:
+  html_document: default
+  word_document: default
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Generalized Additive Models
+
+First, we will load the ISIT dataset. This dataset is comprised of bioluminescence levels (Sources) in relation to depth, seasons and different stations.
+
+The data were gathered during four cruises of a research vessel over 2001 and 2002 in the Atlantic Ocean west of Ireland. The cuises were organized in Spring and late Summer to collect samples before and after the downward flux of particulate organic content that occurs in June and July. The ship is busy and used for many different purposes, however, and the time of samples are not quite the same in 2001 and 2002.
+
+The data were collected by dropping a device overboard. As it falls, it stirs up water, inducing bioluminescence. A camera is periodically turned on and is used to measure the amount of light emitted at various depths.
+
+We covered GAMs with one and multiple smoothers in class. Here we will look at GAMs with interaction terms using the same dataset. 
+
+There are two ways to include interactions between variables:
+
+For two smoothed variables, the syntax would be: s(x1, x2)
+For one smoothed variable and one linear variable (either factor or continuous), the syntax would use the by argument s(x1, by = x2):
+When x2 is a factor, you have a smooth term that vary between different levels of x2;
+When x2 is continuous, the linear effect of x2 varies smoothly with x1;
+When x2 is a factor, the factor needs to be added as a main effect in the model.
+
+Read in the data set and look at the first 6 records using the head function.
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+isit <- read.csv(file="../../Data files/ISIT.csv")
+head(isit)
+isit$Season <- as.factor(isit$Season)
+```
+
+First, let's run the two smooth model we fit and examined in class - we will run it here to compare with the model with interactions. 
+
+```{r}
+library(mgcv)
+library(dplyr)
+library(gratia)
+library(statmod)
+two_smooth_model <- gam(Sources ~ Season + s(SampleDepth) + s(RelativeDepth),
+    data = isit, method = "REML")
+```
+
+We will examine interaction effects to determine whether the non-linear smoother s(SampleDepth) varies across different levels of Season.  
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+factor_interact <- gam(Sources ~ Season + s(SampleDepth, by = Season) +
+    s(RelativeDepth), data = isit, method = "REML")
+
+summary(factor_interact)$s.table
+```
+
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=8, fig.height=8}
+par(mfrow = c(2, 2))
+plot(factor_interact)
+```
+
+The first two panels show the interaction effect of the SampleDepth smooth and each level of our factor variable, Season. Do you see a difference between the two smooth curves?
+
+The plots show some differences between the shape of the smooth terms among the two levels of Season. The most notable difference is the peak in the second panel, which tells us that there is an effect of SampleDepth between 1000 and 2000 that is important in Season 2, but does not occur in Season 1. This hints that the interaction effect could be important to include in our model.
+
+We can also plot the interaction effect in 3D on a single plot, using vis.gam(). This plot can be rotated by changing the value of the theta argument.
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+vis.gam(factor_interact, theta = 120, n.grid = 50, lwd = 0.4)
+```
+
+To test our idea that this interaction is important, we will perform a model comparison using AIC to determine whether the interaction term improves our model’s performance.
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+AIC(two_smooth_model, factor_interact)
+```
+
+The AIC of our model with a factor interaction between the SampleDepth smooth and Season has a lower AIC score, which tells us this model performs better than two_smooth_model. Including this interaction seems to improve our model’s performance.
+
+Next, we’ll look at the interactions between two smoothed terms, SampleDepth and RelativeDepth.
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+smooth_interact <- gam(Sources ~ Season + s(SampleDepth, RelativeDepth),
+    data = isit, method = "REML")
+summary(smooth_interact)$s.table
+```
+
+In the previous section, we were able to visualise an interaction effect between a smooth and a factor term by plotting a different smooth function of SampleDepth for each level of Season.
+
+In this model, we have two smoothed terms, which means that the effect of SampleDepth varies smoothly with RelativeDepth, and vice-versa. When we visualise this interaction, we instead get a gradient between two continuous smooth functions:
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+plot(smooth_interact, page = 1, scheme = 2)
+```
+
+We can also plot this interaction on a 3D surface:
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=12, fig.height=12}
+vis.gam(smooth_interact, view = c("SampleDepth", "RelativeDepth"),
+    theta = 50, n.grid = 50, lwd = 0.4)
+```
+
+The plots do illustrate a non-linear interaction effect, where Sources is lowest at high values of SampleDepth and RelativeDepth, but increases with RelativeDepth while SampleDepth is low.
+
+So, there does seem to be an interaction effect between these smooth terms. Does including the interaction between s(SampleDepth) and s(RelativeDepth) improve our two_smooth_model model?
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+AIC(two_smooth_model, smooth_interact)
+```
+
+The model with the interaction between s(SampleDepth) and s(RelativeDepth) has a lower AIC, which means including this interaction improves our model’s performance, and our ability to understand the drivers of bioluminescence.
+
+But remember: we need to check the model assumptions using gam.check. 
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=12, fig.height=12}
+gam.check(smooth_interact)
+```
+
+The diagnostic plots do not look good and we can see that our p-value is too low and that we need to increase our k (basis). We could also check this using the k.check function. 
+```{r, echo=TRUE, message=FALSE, warning=FALSE}
+k.check(smooth_interact)
+```
+
+Let's increase our k to 50 and check the model
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=12, fig.height=12}
+smooth_interact <- gam(Sources ~ Season + s(SampleDepth, RelativeDepth, k=50),
+    data = isit, method = "REML")
+gam.check(smooth_interact)
+```
+
+The k-index is now greater than 1 and our p-value is close to 1. 
+
+These residual plots highlight some problems:
+Panel 2: The variance of the error is not constant (heteroscedasticity).
+Panels 1 and 4: There are a few strong outliers in this dataset.
+
+
+We need a probability distribution that allows the variance to increase with the mean.
+
+One family of distributions that has this property and that works well in a GAM is the Tweedie family. A common link function for Tweedie distributions is the log
+
+As in a GLM, we can use the family = argument in gam() to fit models with other distributions (including distributions such as binomial, poisson, gamma etc.).
+
+
+First, let's a new model smooth_interact_tw with the same formula as the smooth_interact model, but with a distribution from the Tweedie family (instead of the Normal distribution) and log link function. You can do so by using family = tw(link = "log") inside gam().
+
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=12, fig.height=12}
+# Hint!  Because the Normal distribution is the default
+# setting, we have not specified the distribution in this
+# workshop yet.
+
+# Here is how we would write the model to specify the
+# Normal distribution:
+smooth_interact <- gam(Sources ~ Season + s(SampleDepth, RelativeDepth, k = 60),
+                       family = gaussian(link = "identity"),
+                       data = isit, method = "REML")
+
+smooth_interact_tw <- gam(Sources ~ Season + s(SampleDepth, RelativeDepth, k = 60),
+                          family = tw(link = "log"),
+                          data = isit, method = "REML")
+summary(smooth_interact_tw)$p.table
+summary(smooth_interact_tw)$s.table
+```
+
+Now, let's check the choice of k and the residual plots for the new model and compare smooth_interact_tw with smooth_interact. Which one would you choose?
+```{r, echo=TRUE, message=FALSE, warning=FALSE, fig.width=12, fig.height=12}
+k.check(smooth_interact_tw)
+
+par(mfrow = c(2,2))
+gam.check(smooth_interact_tw)
+
+AIC(smooth_interact, smooth_interact_tw)
+```
+The AIC score for smooth_interact_tw is much smaller than the AIC score for the smooth_interact. Using a Tweedie instead of a Normal distribution greatly improves our model!
+
+
+### Generalized Additive Mixed Model
+
+Here, we will use a data set from a study on the effects of testosterone on the growth of rats from Molenberghs and Verbeke (2000), which was analysed in Fahrmeir et al. (2013). In the experiment, 50 rats were randomly assigned to one of three groups; a control group or a group receiving low or high doses of Decapeptyl, which inhibits testosterone production. The experiment started when the rats were 45 days old and starting with the 50th day, the size of the rat’s head was measured via an X-ray image.
+
+```{r}
+rats=read.csv(file="../../Data files/rats.csv")
+```
+
+The variable transf_time is the main covariate of interest. It relates to the age of the rats in days via the transformation
+
+log(1+(time−45)/10)
+
+where time is the time variable in the data set. We also need to convert the group variable to a factor with useful levels to create a treatment variable and we convert subject — an identifier for each individual rat — a factor
+ 
+```{r}
+library(forcats)
+library(ggplot2)
+rats <- rats %>%
+  mutate(treatment = fct_recode(factor(group, levels = c(2,1,3)),
+                                Low = '1',
+                                High = '3',
+                                Control = '2'),
+         subject = factor(subject))
+```
+
+The number of observations per rat is variable, with only 22 of the 50 rats having the complete seven measurements by day 110, so there will be no averaging the response within subjects. 
+```{r}
+rats %>%
+  na.omit() %>%
+  count(subject) %>%
+  count(n, name = "n_rats")
+```
+
+Before we fit the models an explore how to work with random effects in mgcv, we’ll plot the data 
+```{r}
+plt_labs <- labs(y = 'Head height (distance in pixels)',
+                 x = 'Age in days',
+                 colour = 'Treatment')
+ggplot(rats, aes(x = time, y = response,
+                 group = subject, colour = treatment)) +
+  geom_line() +
+  facet_wrap(~ treatment, ncol = 3) +
+  plt_labs
+```
+
+Let's fit a linar mixed effects model first. 
+
+```{r}
+library(lme4)
+m1_lmer <- lmer(response ~ treatment+transf_time +
+                  (1 | subject),
+                data = rats)
+summary(m1_lmer)
+```
+If you’re not familiar with this model specification for the random effects, it specifies  random effects for the subject-specific means (random intercept; (1 | subject)).
+
+The equivalent model fitted using gam() is
+
+```{r}
+m1_gam <- gam(response ~ treatment+transf_time + 
+                s(subject, bs = 're'),
+              data = rats, method = 'REML')
+summary(m1_gam)
+```
+You can see from the summary of these two models that the estimates are almost exactly the same. One of the nice things about the output from the gam() model is that the summary() contains a test for the random effects. This test is due to Wood (2013). It is based on a likelihood ratio test and uses a reference distribution that is appropriate for testing a null hypothesis that is on the boundary of the parameter space (the null, that the variance is 0, is on the lower boundary of possible values for the parameter — you can’t have a negative variance!)
+
+The real power of GAMMs is through the incorporation of global and subject specific smoothers. 
+
+Let's start by fitting a G model. Where we have a global smoother of transf_time. And a random intercept for each subject. 
+
+```{r}
+m2_gam <- gam(response ~ treatment+s(transf_time, m=2, k=6) + 
+              s(subject, bs = 're', k=6),
+              data = rats, method = 'REML')
+summary(m2_gam)
+```
+Next we will try fitting a GS model. Where we have a global smoother plus group-level smoothers that have the same wiggliness. Here the global smoother is transf_time. And the group-level smoother of transf_time for each subject. 
+
+```{r}
+m3_gam <- gam(response ~ treatment+s(transf_time, m=2, k=6) + 
+              s(transf_time, subject, bs = 'fs', m=2, k=6),
+              data = rats, method = 'REML')
+summary(m3_gam)
+```
+
+Finally, we will try fitting a GI model. Where we have a global smoother plus group-level smoothers that have different wiggliness. This model class is very similar to model GS, but we now allow each group-specific smoother to have its own smoothing parameter and hence its own level of wiggliness. This increases the computational cost of the model (as there are more smoothing parameters to estimate), and means that the only information shared between groups is through the global smoother, the common error term, and through the random effect for group-level intercepts (if used). This is useful if different groups differ substantially in how wiggly they are.
+
+
+```{r}
+m4_gam <- gam(response ~ treatment+s(transf_time, m=2, k=6) + 
+              s(transf_time, subject, bs = 'fs', m=2, k=6)+
+                s(subject, bs="re"),
+              data = rats, method = 'REML')
+summary(m4_gam)
+```
+There are many other combinations of models that we could fit. The choice of models to fit shoudl ultimately rely on biological knowledge and goals of the study. However, you can also use AIC to compare between model fits. 
+
+```{r}
+AIC(m1_gam, m2_gam, m3_gam, m4_gam)
+```
+The GS model, Where we have a global smoother plus group-level smoothers that have the same wiggliness, is the best model. Now, we should check if that model fits the data. 
+
+```{r}
+gam.check(m3_gam)
+```
+The residual plots show that the model fits the data well. And we can proceed with interpreting the model. 
+
+```{r}
+summary(m3_gam)
+```
+Remember that an edf of 1 is equivalent to a straight line. An edf of 2 is equivalent to a quadratic curve, and so on, with higher edfs describing more wiggly curves. Note that high EDF doesn't mean significance or vice-versa. A smooth may be linear and significant, non-linear and non-significant, or one of each.
+
+A good way to interpret significance for smooth terms in GAMs is this: a significant smooth term is one where you can not draw a horizontal line through the 95% confidence interval.We can do this by examining partial effect plots
+
+```{r}
+plot(m3_gam)
+```
+
+This gives us a plot of the variable of interest vs. its smooth version. Also plotted is the smooth with ±  2 standard errors added on, essentially showing a 95% confidence interval. We can assess whether or not this term should be included using the following rule-of-thumb: if we can draw a horizontal line through the confidence interval, it should not be included. In this case we can’t do that so we would want to keep this term. 
+
+Finally, to plot the estimated time effects for each rat, we need to produce a new data frame with values of the range of transf_time for each rat, and include the relevant treatment value for the rat also. We do this with expand() and nesting() from the tidyr. Which we then use to predict from the model and create a plot. 
+
+```{r}
+library(tidyr)
+new_data <- tidyr::expand(rats, nesting(subject, treatment),
+                          transf_time = unique(transf_time))
+
+m3_pred <- bind_cols(new_data,
+                     as.data.frame(predict(m3_gam, newdata = new_data,
+                                           se.fit = TRUE)))
+ggplot(m3_pred, aes(x = transf_time, y = fit, group = subject,
+                    colour = treatment)) +
+    geom_line() +
+    facet_wrap(~ treatment) +theme_bw()
+    plt_labs
+```
+
+### EXERCISES
+
+#### Exercise 1. Fit a gam with a binomial distribution 
+
+Cabanellas-Reboredo et al. (2019) studied the spread of a disease in a large bivalve (Pinna nobilis) in the Mediterranean caused by a protozoan endoparasite. They collated observations of dead or unwell bivalves from many sites using information from scientific surveys and citizen science contributions. They only used observations from sites that their dispersal models indicated the disease could have spread to. They focused on relating the presence of the disease at a site to salinity and temperature.
+Here is a picture of Pinna nobilis for your reference.
+
+The original paper is: 
+Cabanellas-Reboredo, M., et al. (2019). Tracking a mass mortality outbreak of pen shell *Pinna nobilis* populations: A collaborative effort of scientists and citizens. *Scientific Reports*, 9, 13355.
+
+1. First, load the required packages (mgcv, gratia, statmod, lmtest, car, performance)
+
+```{r include=FALSE, results='hide'}
+library(mgcv)
+library(gratia)
+library(statmod)
+library(performance)
+library(vcd)
+library(lmtest)
+library(car)
+```
+
+2. Import the cabanellas data file (cabanellas.csv)
+
+3. Do simple plots of the response parasite against the continuous predictors of stemp and ssal
+
+4. Check boxplots for continuous predictors
+
+5. Fit full glm with a binomial distribution 
+
+6. Do LR test for each predictor
+
+7. Check model assumptions
+
+8. Plot predicted values
+
+9. Fit GAM with thin plate regression spline
+
+10. Check diagnostics although residuals difficult to interpret with binary data
+
+11. Plot smoother for GAM with thin plate regression spline
+
+12. Fit gam with cubic regression spline
+
+13. Check diagnostics although residuals difficult to interpret with binary data (quantile residuals not available in mcgv)
+
+14. Plot smoother for gam with cubic regression spline
+
+
+#### Exercise 2. cyclical data and temporal autocorrelation
+
+Let’s use a time series of climate data, with monthly measurements, to find a temporal trend in yearly temperature. We’ll use the Nottingham temperature time series for this, which is included in R: data(nottem)
+
+1. Begin by plotting the monthly temperature fluctuations for every year in the nottem dataset.
+
+2. Model both the cyclic change of temperature across months and the non-linear trend through years, using a cyclical cubic spline, or cc, for the month variable and a regular smooth for the year variable. Explain the summary and plot the model. 
+
+3. Test them model for correlated errors using the (partial) autocorrelation function. Remember that the autocorrelation function (ACF) evaluates the cross correlation of a time series with itself at different time lags (i.e. similarity between observations at increasingly large time lags).In contrast, the partial autocorrelation function (PACF) gives the partial correlation of a time series with its own lagged values, after controlling for the values of the time series at all shorter lags. The ACF and pACF plots are thus used to identify the time steps needed before observations are no longer autocorrelated.
+
+4. The ACF plot of our model residuals suggests a significant lag of 1, and perhaps a lag of 2. Therefore, a low-order AR model is likely needed. Add AR structures to the Nottingham temperature model. Make one with an AR(1) (correlation at 1 time step) and one with an AR(2) (correlation at two times steps), and compare models using AIC to find a the best-fit model.
+
+5. Determine which model performs best. 
+
+
+#### Exercise 3 GAMM of corn yield
+
+For this example we are going to use the dataset lasrosas.corn, which has more that 3400 observations of corn yield in a field in Argentina, plus several explanatory variables both factorial (or categorical) and continuous. We will model yield, as a function of the explanatory variables: topo (topographic factor), bv (brightness value, which is a proxy for low organic matter content). nitro (soil nitrogen content) and nf (factorial nitrogen levels). In addition we have year. 
+
+1. Read in the file and examine the structure of the data. Transform the variable year from numeric to factorial.  
+
+2. Fit a linear mixed effect model with year as a random effect and predictor variables of nitro, nf, topo, and bv.  
+
+3. Fit a gamm with nitro, nf, and topo as predictor variables, year as a random intercept, and a smoother for bv (Model G).    
+
+4. Fit a gamm with a random slope for the predictor nitro for each year, a random intercept of year, and a smoother for bv.   
+
+5. Fit a gamm with nitro, nf, and topo as predictors, use a global smoother for bv plus year-level smoothers that have the same wiggliness (model GS)  
+
+6. Fit a gamm with nitro, nf, and topo as predictors, use a global smoother for bv plus year-level smoothers that have different wiggliness (model GI)  
+
+7. Use AIC to determine the best model  
+
+8. Choose the best model and examine the model fit using gam.check
+
+9. Explain the model results and use plot_smooth from the itsadug package to plot model results.  
+
